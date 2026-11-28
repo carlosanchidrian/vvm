@@ -305,13 +305,16 @@ def _apply_profile(args: argparse.Namespace) -> str | None:
     except ValueError as exc:
         return f"perfil {profile_name!r} en {loaded.path}: {exc}"
 
-    # La red del perfil solo rellena las flags que el usuario no pasó: una
-    # lista explícita sustituye la del perfil y nunca se mezcla a medias.
-    if getattr(args, "net", None) is None and profile.net:
+    # La red del perfil solo rellena las flags que el usuario no pasó. Un
+    # `--net` explícito sustituye también `publish`/`no_uplink` del perfil: si
+    # no, cambiar a `lab` arrastraría un `hostfwd` que ya no tiene nat.
+    explicit_net = getattr(args, "net", None) is not None
+    if not explicit_net and profile.net:
         args.net = list(profile.net)
-    if getattr(args, "publish", None) is None and profile.publish:
-        args.publish = list(profile.publish)
-    if not getattr(args, "no_uplink", False):
+    if not explicit_net and getattr(args, "publish", None) is None:
+        if profile.publish:
+            args.publish = list(profile.publish)
+    if not explicit_net and not getattr(args, "no_uplink", False):
         args.no_uplink = bool(profile.no_uplink)
     if getattr(args, "nic_model", None) is None:
         args.nic_model = profile.nic_model

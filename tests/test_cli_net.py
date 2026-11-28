@@ -251,6 +251,37 @@ nic_model = "e1000e"
     assert profile_line == flag_line
 
 
+def test_net_explicito_sustituye_la_red_del_perfil(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _env(monkeypatch, tmp_path)
+    kernel, initrd = _boot(tmp_path)
+    _write_profiles(
+        tmp_path,
+        f"""
+[profiles.kali]
+kernel = "{kernel}"
+initrd = "{initrd}"
+net = ["nat"]
+publish = ["8080:80"]
+no_uplink = true
+""",
+    )
+
+    assert (
+        cli.main(
+            ["run", "--profile", "kali", "--net", "lab:red1", "--dry-run"]
+        )
+        == 0
+    )
+    tokens = shlex.split(capsys.readouterr().out)
+    assert any(token.startswith("stream,id=net0") for token in tokens)
+    assert not any(token.startswith("user,id=") for token in tokens)
+    assert not any(token.startswith("hostfwd=") for token in tokens)
+
+
 def test_net_status_json_y_texto(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
