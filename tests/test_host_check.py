@@ -64,6 +64,26 @@ def test_order_and_length(readers):
     assert len(results) == 10
 
 
+def test_p7_y_p9_siguen_ok_con_una_linea_de_red(readers):
+    from vvm import net, vm
+
+    config = vm.VmConfig(
+        kernel="/boot/vmlinuz",
+        initrd="/boot/initramfs",
+        disk_mb=256,
+        nets=net.parse_attachments(["nat"], ["8080:80"]),
+    )
+    cmd = vm.build_cmd(config, disk_fd=7)
+
+    results = run_check(readers, cmd=cmd)
+
+    assert result_of(results, "P7").status == "OK"
+    assert result_of(results, "P9").status == "OK"
+    assert "dump-guest-core=off" in result_of(results, "P7").evidence
+    assert "share=off" in result_of(results, "P9").evidence
+    assert "file=/dev/fd/7" in result_of(results, "P9").evidence
+
+
 def test_blocking_flags_match_table(readers):
     results = run_check(readers)
 

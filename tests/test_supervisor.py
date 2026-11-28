@@ -138,6 +138,41 @@ def test_write_y_remove_live(short_root: Path):
     assert not path.parent.exists()
 
 
+def test_live_conserva_las_nics_y_una_sesion_vieja_carga_vacio(
+    short_root: Path,
+):
+    root = short_root
+    nets = [
+        {"kind": "lab", "segment": "red1", "mac": "52:54:00:aa:bb:01"},
+        {"kind": "nat", "segment": None, "mac": "52:54:00:aa:bb:02"},
+    ]
+    entry = _live("kali-3f2a", os.getpid(), nets=nets)
+    path = supervisor.write_live(entry, root=root)
+
+    loaded = supervisor.read_live(path)
+
+    assert loaded is not None
+    assert loaded.nets == nets
+    assert json.loads(path.read_text(encoding="utf-8"))["nets"] == nets
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document.pop("nets")
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    old = supervisor.read_live(path)
+    assert old is not None
+    assert old.nets == []
+
+
+def test_live_con_nets_mal_formadas_se_descarta(short_root: Path):
+    path = supervisor.write_live(_live("kali-3f2a", os.getpid()), root=short_root)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["nets"] = ["lab:red1"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    assert supervisor.read_live(path) is None
+
+
 def test_list_live_filtra_pid_muerto_y_poda(short_root: Path):
     root = short_root
     child = subprocess.Popen(["/bin/true"])

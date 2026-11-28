@@ -5,13 +5,14 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from rich.text import Text
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import DataTable, Static
 
-from vvm import audit, profiles
+from vvm import audit, clipboard, net, profiles
 from vvm.console import ConsoleSnapshot, SerialConsole, key_to_bytes, span_style
 from vvm.host_check import CheckResult
 from vvm.session import IOStats, Session
@@ -22,6 +23,30 @@ _STATE_SYMBOL = {"viva": "●", "cerrando": "◐", "terminada": "○", "arrancan
 
 def _format_kb(value: int) -> str:
     return f"{value} kB"
+
+
+def copy_text(app: Any, text: str) -> str:
+    """Copia `text` y devuelve el mensaje honesto de lo que ha pasado."""
+    backend = clipboard.copy(text)
+    if backend is not None:
+        return f"Copiado al portapapeles ({backend})"
+    try:
+        app.copy_to_clipboard(text)
+    except Exception:  # pragma: no cover - portapapeles real
+        return "No se pudo copiar: el portapapeles no está disponible"
+    return (
+        "Enviado al portapapeles del terminal (OSC 52); "
+        "si no aparece, selecciona con Shift y copia"
+    )
+
+
+def copy_selected_text(app: Any) -> str | None:
+    """Copia la selección de la pantalla; devuelve el mensaje o None."""
+    screen = getattr(app, "screen", None)
+    selected = screen.get_selected_text() if screen is not None else None
+    if not selected:
+        return None
+    return copy_text(app, selected)
 
 
 class CheckTable(DataTable):
@@ -209,7 +234,11 @@ class ConsoleView(Static):
             x = 0
             for span in row:
                 style = span_style(span)
-                if y == cursor_y and x <= cursor_x < x + len(span.text):
+                if (
+                    snapshot.cursor_visible
+                    and y == cursor_y
+                    and x <= cursor_x < x + len(span.text)
+                ):
                     offset = cursor_x - x
                     before = span.text[:offset]
                     cursor = span.text[offset : offset + 1]
@@ -230,6 +259,12 @@ class ConsoleView(Static):
         return self._render_rows()
 
     def refresh_view(self) -> None:
+        if getattr(self.console, "paged", False):
+            self.border_title = "HISTORIAL — rueda abajo para volver"
+        elif self.capture:
+            self.border_title = "CAPTURA — Ctrl-G menú"
+        else:
+            self.border_title = "Consola serie"
         self.refresh()
 
     def send(self, data: bytes) -> bool:
@@ -247,6 +282,26 @@ class ConsoleView(Static):
         event.stop()
         event.prevent_default()
 
+    def on_paste(self, event) -> None:
+        """Pega en el guest solo con la consola en captura."""
+        if not self.capture:
+            return
+        text = event.text.replace("\r\n", "\r").replace("\n", "\r")
+        if text:
+            self.send(text.encode("utf-8"))
+        event.stop()
+        event.prevent_default()
+
+    def on_mouse_scroll_up(self, event) -> None:
+        self.console.page_up()
+        self.refresh_view()
+        event.stop()
+
+    def on_mouse_scroll_down(self, event) -> None:
+        self.console.page_down()
+        self.refresh_view()
+        event.stop()
+
 
 class SessionTab(Vertical):
     """Pestaña de una VM: cabecera, panel, consola y, al cerrar, informe."""
@@ -255,6 +310,7 @@ class SessionTab(Vertical):
         super().__init__(id=f"session-tab-{runtime.id}")
         self.runtime = runtime
         self._report_view: ReportView | None = None
+        self._report_scroll: VerticalScroll | None = None
 
     def compose(self):
         suffix = self.runtime.id
@@ -264,10 +320,14 @@ class SessionTab(Vertical):
         yield ConsoleView(
             self.runtime.console, id=f"console-{suffix}"
         )
-        yield ReportView("", id=f"report-view-{suffix}")
+        with VerticalScroll(classes="session-report"):
+            yield ReportView("", id=f"report-view-{suffix}")
         yield Static("", id=f"console-hint-{suffix}", classes="console-hint")
 
     def on_mount(self) -> None:
+        scroll = self.query_one(".session-report", VerticalScroll)
+        scroll.display = False
+        self._report_scroll = scroll
         self._report_view = self.query_one(ReportView)
         self._report_view.display = False
         self.query_one(SessionPanel).focus()
@@ -298,11 +358,15 @@ class SessionTab(Vertical):
 
     def _header(self) -> str:
         session = self.runtime.session
+        network = " + ".join(
+            attachment.label for attachment in session.config.nets
+        )
         return (
             f"{self.runtime.id} · {self.runtime.label} · "
             f"{self.runtime.state} · {self._uptime():.1f} s · "
             f"{session.config.mem_mb} MB · PID "
-            f"{session.pid if session.started else 0}"
+            f"{session.pid if session.started else 0}\n"
+            f"red: {network or 'none'}"
         )
 
     def _meta(self) -> str:
@@ -318,6 +382,38 @@ class SessionTab(Vertical):
         parts = [console_state]
         if self.runtime.session.config.image:
             parts.append("ventana GTK")
+        elif self.runtime.session.config.guest_ip:
+            parts.append(f"ip={self.runtime.session.config.guest_ip}")
+        else:
+            kinds = {
+                attachment.kind
+                for attachment in self.runtime.session.config.nets
+            }
+            has_dhcp = "nat" in kinds or any(
+                attachment.kind == "bridge"
+                and attachment.bridge_class != "hostonly"
+                for attachment in self.runtime.session.config.nets
+            )
+            if has_dhcp:
+                parts.append(
+                    "sin ip=: el guest pide DHCP (ip=dhcp o ip addr add …)"
+                )
+            elif "lab" in kinds:
+                parts.append(
+                    "sin ip=: ip link set eth0 up; "
+                    "ip addr add 10.9.9.10/24 dev eth0"
+                )
+            elif any(
+                attachment.kind == "bridge"
+                and attachment.bridge_class == "hostonly"
+                for attachment in self.runtime.session.config.nets
+            ):
+                parts.append(
+                    "sin ip=: ip link set eth0 up; "
+                    f"ip addr add {net.hostonly_guest_hint()} dev eth0"
+                )
+            else:
+                parts.append("sin red")
         return " · ".join(parts)
 
     def refresh_view(self, snapshot: audit.Snapshot | None) -> None:
@@ -351,12 +447,15 @@ class SessionTab(Vertical):
                 hint.display = False
             else:
                 hint.display = True
-                hint.update("enter: consola · Ctrl-G: menú")
+                hint.update("enter: consola · rueda: historial · Ctrl-G: menú")
         except NoMatches:
             return
         if self._report_view is not None and self.runtime.report is not None:
             self._report_view.update(self.runtime.report)
             self._report_view.display = True
+            if self._report_scroll is not None:
+                self._report_scroll.display = True
+                self._report_scroll.focus()
             self._console_view().display = False
 
     def _other_sessions(self) -> int:
@@ -402,8 +501,16 @@ class SessionTab(Vertical):
         try:
             if self._report_view is None:
                 self._report_view = self.query_one(ReportView)
+            scroll = self._report_scroll
+            if scroll is None:
+                scroll = self.query_one(
+                    ".session-report", VerticalScroll
+                )
+                self._report_scroll = scroll
             self._report_view.update(report)
             self._report_view.display = True
+            scroll.display = True
+            scroll.focus()
             self._console_view().display = False
             self.query_one(f"#session-header-{self.runtime.id}", Static).update(
                 self._header()

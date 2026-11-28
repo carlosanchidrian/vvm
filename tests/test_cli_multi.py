@@ -43,13 +43,36 @@ def test_ps_pinta_la_tabla_y_ordena_por_id(
 
     lines = captured.out.strip().splitlines()
     assert lines[0].split() == [
-        "ID", "PERFIL", "PID", "RAM", "DISCO", "ESTADO", "CONSOLA"
+        "ID", "PERFIL", "PID", "RAM", "DISCO", "ESTADO", "RED", "CONSOLA"
     ]
     assert lines[1].split()[:2] == ["alpine-91b0", "alpine-min"]
     assert lines[2].split()[:2] == ["kali-3f2a", "kali"]
     assert "viva" in lines[1]
     assert "socket" in lines[1]
     assert captured.err == ""
+
+
+def test_ps_muestra_la_red_de_la_sesion(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr(audit, "is_vvm_qemu", lambda _pid: True)
+    entry = _live(
+        "kali-3f2a",
+        os.getpid(),
+        nets=[
+            {"kind": "lab", "segment": "red1", "mac": "52:54:00:aa:bb:01"},
+            {"kind": "nat", "segment": None, "mac": "52:54:00:aa:bb:02"},
+        ],
+    )
+    supervisor.write_live(entry)
+
+    assert cli.main(["ps"]) == 0
+    text = capsys.readouterr().out
+    assert "lab:red1+nat" in text
+
+    assert cli.main(["ps", "--json"]) == 0
+    entries = json.loads(capsys.readouterr().out)
+    assert entries[0]["nets"] == entry.nets
 
 
 def test_ps_json_es_estable_y_sin_uptime(
@@ -76,7 +99,9 @@ def test_ps_json_es_estable_y_sin_uptime(
         "started_at",
         "serial",
         "serial_path",
+        "nets",
     }
+    assert entries[0]["nets"] == []
     assert "uptime" not in entries[0]
     assert json.dumps(entries, sort_keys=True) == json.dumps(
         sorted(entries, key=lambda entry: entry["id"]), sort_keys=True

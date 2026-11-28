@@ -27,7 +27,18 @@ from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from vvm import __version__, audit, host_check, images, profiles, session, supervisor, vm
+from vvm import (
+    __version__,
+    audit,
+    host_check,
+    images,
+    net,
+    net_host,
+    profiles,
+    session,
+    supervisor,
+    vm,
+)
 from vvm.host_check import CheckResult
 
 # `vvm check` no arranca nada: estos nombres solo rellenan la línea que P7 y P9
@@ -89,6 +100,39 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="arranca aunque haya fallos bloqueantes",
     )
+    run.add_argument(
+        "--net",
+        action="append",
+        metavar="RED",
+        help="nat, lab:<segmento> o bridge[:<puente>] (repetible)",
+    )
+    run.add_argument(
+        "--publish",
+        action="append",
+        metavar="PUERTO",
+        help="[tcp:|udp:][ip:]puerto:puerto_guest (exige --net nat)",
+    )
+    run.add_argument(
+        "--no-uplink",
+        action="store_true",
+        help="nat sin salida: solo los puertos publicados",
+    )
+    run.add_argument(
+        "--nic-model",
+        metavar="MODELO",
+        help="virtio (defecto) o e1000e",
+    )
+    run.add_argument(
+        "--guest-ip",
+        metavar="IP",
+        help="dhcp o IP/prefijo[,gateway] (solo --kernel/--initrd)",
+    )
+    run.epilog = (
+        "Limitaciones de nat: ICMP solo al gateway 10.0.2.2 salvo "
+        "ping_group_range; sin sockets raw (nmap -sS cae a connect scan); "
+        "sin ARP ni broadcast; la entrada solo llega por los puertos "
+        "publicados."
+    )
 
     audit_parser = subparsers.add_parser("audit", help="informe de una sesión")
     audit_parser.add_argument(
@@ -136,6 +180,47 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SEGUNDOS",
         help="intervalo de refresco del panel de sesión",
     )
+
+    net_parser = subparsers.add_parser(
+        "net", help="estado y setup de los puentes del host"
+    )
+    net_sub = net_parser.add_subparsers(
+        dest="net_command", metavar="{status,setup,teardown}"
+    )
+    net_status = net_sub.add_parser(
+        "status", help="clasifica los puentes y el helper de QEMU"
+    )
+    net_status.add_argument(
+        "--json", action="store_true", help="salida legible por máquina"
+    )
+    net_setup = net_sub.add_parser(
+        "setup", help="crea los puentes y permite el helper (root)"
+    )
+    net_setup.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="imprime los comandos y no toca nada",
+    )
+    net_setup.add_argument(
+        "--interface",
+        default="enp8s0",
+        metavar="IF",
+        help="interfaz de cable para br-lan (por defecto enp8s0)",
+    )
+    net_teardown = net_sub.add_parser(
+        "teardown", help="borra los perfiles de los puentes (root)"
+    )
+    net_teardown.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="imprime los comandos y no toca nada",
+    )
+    net_teardown.add_argument(
+        "--interface",
+        default="enp8s0",
+        metavar="IF",
+        help="interfaz de cable para devolver el autoconnect (enp8s0)",
+    )
     return parser
 
 
@@ -160,6 +245,16 @@ def _apply_profile(args: argparse.Namespace) -> str | None:
             args.wipe = False
         if not hasattr(args, "log"):
             args.log = None
+        if not hasattr(args, "net"):
+            args.net = None
+        if not hasattr(args, "publish"):
+            args.publish = None
+        if not hasattr(args, "no_uplink"):
+            args.no_uplink = False
+        if not hasattr(args, "nic_model"):
+            args.nic_model = None
+        if not hasattr(args, "guest_ip"):
+            args.guest_ip = None
         return None
 
     sources = [
@@ -210,6 +305,22 @@ def _apply_profile(args: argparse.Namespace) -> str | None:
     except ValueError as exc:
         return f"perfil {profile_name!r} en {loaded.path}: {exc}"
 
+    # La red del perfil solo rellena las flags que el usuario no pasó. Un
+    # `--net` explícito sustituye también `publish`/`no_uplink` del perfil: si
+    # no, cambiar a `lab` arrastraría un `hostfwd` que ya no tiene nat.
+    explicit_net = getattr(args, "net", None) is not None
+    if not explicit_net and profile.net:
+        args.net = list(profile.net)
+    if not explicit_net and getattr(args, "publish", None) is None:
+        if profile.publish:
+            args.publish = list(profile.publish)
+    if not explicit_net and not getattr(args, "no_uplink", False):
+        args.no_uplink = bool(profile.no_uplink)
+    if getattr(args, "nic_model", None) is None:
+        args.nic_model = profile.nic_model
+    if getattr(args, "guest_ip", None) is None:
+        args.guest_ip = profile.guest_ip
+
     args.image = config.image
     args.kernel = config.kernel
     args.initrd = config.initrd
@@ -220,6 +331,57 @@ def _apply_profile(args: argparse.Namespace) -> str | None:
     args.log = config.serial_log
     args.wipe = bool(getattr(args, "wipe", False)) or profile.wipe
     return None
+
+
+def _resolve_attachment(
+    attachment: net.NetAttachment, *, check_helper: bool = True
+) -> net.NetAttachment:
+    """Resuelve el puente (auto o explícito) y comprueba el helper de QEMU."""
+    if attachment.kind != "bridge":
+        return attachment
+    # Import perezoso: el preflight del host solo se necesita si hay puente.
+    from vvm import net_host
+
+    resolved = net_host.resolve_bridge(attachment.bridge)
+    name = getattr(resolved, "name", attachment.bridge)
+    if check_helper:
+        net_host.check_bridge_helper(name)
+    return replace(
+        attachment,
+        bridge=name,
+        bridge_class=getattr(resolved, "kind", None),
+        bridge_port=getattr(resolved, "port", None),
+    )
+
+
+def _network_config(
+    args: argparse.Namespace, *, image: bool, check_helper: bool = True
+) -> tuple[tuple[net.NetAttachment, ...], str | None, str, str | None]:
+    """Parsea la red del CLI/perfil y la resuelve antes de construir la línea."""
+    try:
+        attachments = net.parse_attachments(
+            getattr(args, "net", None),
+            getattr(args, "publish", None),
+            no_uplink=bool(getattr(args, "no_uplink", False)),
+        )
+        guest_ip = getattr(args, "guest_ip", None)
+        guest_ip = net.parse_guest_ip(guest_ip) if guest_ip else None
+        model = net.nic_model_or_default(getattr(args, "nic_model", None))
+        net.validate(
+            attachments,
+            nic_model=model,
+            guest_ip=guest_ip,
+            image=image,
+        )
+        resolved = tuple(
+            _resolve_attachment(
+                attachment, check_helper=check_helper
+            )
+            for attachment in attachments
+        )
+    except ValueError as exc:
+        return (), None, "virtio", str(exc)
+    return resolved, guest_ip, model, None
 
 
 def cmd_profiles(args: argparse.Namespace) -> int:
@@ -239,7 +401,7 @@ def cmd_profiles(args: argparse.Namespace) -> int:
             "source": profile.source,
             "mem_mb": profile.mem_mb,
             "disk_mb": profile.disk_mb,
-            "network": "none",
+            "network": "+".join(profile.net) if profile.net else "none",
         }
         for profile in sorted(loaded.profiles.values(), key=lambda item: item.name)
     ]
@@ -247,11 +409,12 @@ def cmd_profiles(args: argparse.Namespace) -> int:
         print(json.dumps(entries, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
 
-    print(f"{'NOMBRE':<20} {'FUENTE':<8} {'RAM':>6} {'DISCO':>6} {'RED':<5}")
+    print(f"{'NOMBRE':<20} {'FUENTE':<8} {'RAM':>6} {'DISCO':>6} {'RED':<16}")
     for entry in entries:
         print(
             f"{entry['name']:<20} {entry['source']:<8} "
-            f"{entry['mem_mb']:>6} {entry['disk_mb']:>6} {entry['network']:<5}"
+            f"{entry['mem_mb']:>6} {entry['disk_mb']:>6} "
+            f"{entry['network']:<16}"
         )
     print(f"Perfiles: {loaded.path}")
     if loaded.default is not None:
@@ -306,6 +469,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"Error: {profile_error}", file=sys.stderr)
         return 2
 
+    nets, guest_ip, nic_model, net_error = _network_config(
+        args, image=bool(args.image)
+    )
+    if net_error is not None:
+        print(f"Error: {net_error}", file=sys.stderr)
+        return 2
+
     image_mb = 0
     try:
         if args.image:
@@ -317,6 +487,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                 cpus=args.cpus,
                 headless=args.headless,
                 serial_log=args.log,
+                nets=nets,
+                nic_model=nic_model,
+                guest_ip=guest_ip,
             )
             cmd = vm.build_cmd(
                 config,
@@ -332,6 +505,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                 cpus=args.cpus,
                 headless=args.headless,
                 serial_log=args.log,
+                nets=nets,
+                nic_model=nic_model,
+                guest_ip=guest_ip,
             )
             cmd = vm.build_cmd(
                 config,
@@ -423,6 +599,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 2
 
+    nets, guest_ip, nic_model, net_error = _network_config(
+        args, image=bool(args.image), check_helper=not args.dry_run
+    )
+    if net_error is not None:
+        print(f"Error: {net_error}", file=sys.stderr)
+        return 2
+
     # 1. Validación barata: fuente de arranque y tamaño del ISO (solo `stat`).
     image_mb = 0
     try:
@@ -443,6 +626,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         cpus=args.cpus,
         headless=args.headless,
         serial_log=args.log,
+        nets=nets,
+        nic_model=nic_model,
+        guest_ip=guest_ip,
     )
 
     # 2. `--dry-run`: línea con descriptores simbólicos. No se crea ningún fd ni
@@ -503,6 +689,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     # 5. La sesión toma la línea base, crea los medios y lanza QEMU. El CLI
     # conserva su línea serie en stdio; el log solo se declara en el informe.
+    for attachment in nets:
+        print(f"Red: {net.describe(attachment)}")
     current = session.Session(
         config,
         qemu=args.qemu,
@@ -584,13 +772,14 @@ def cmd_ps(args: argparse.Namespace) -> int:
 
     print(
         f"{'ID':<22} {'PERFIL':<18} {'PID':>7} {'RAM':>6} "
-        f"{'DISCO':>6} {'ESTADO':<8} {'CONSOLA':<8}"
+        f"{'DISCO':>6} {'ESTADO':<8} {'RED':<16} {'CONSOLA':<8}"
     )
     for entry in entries:
         print(
             f"{entry.id:<22} {entry.label:<18} {entry.pid:>7} "
             f"{entry.mem_mb:>5}M {entry.disk_mb:>5}M "
-            f"{'viva':<8} {entry.serial:<8}"
+            f"{'viva':<8} {net.network_label(entry.nets):<16} "
+            f"{entry.serial:<8}"
         )
     return 0
 
@@ -656,6 +845,47 @@ def cmd_audit(args: argparse.Namespace) -> int:
     # `audit` es byte a byte igual al que escribió `run`.
     sys.stdout.write(report)
     return 0
+
+
+def cmd_net(args: argparse.Namespace) -> int:
+    """`vvm net status|setup|teardown`: solo lectura o root explícito."""
+    if args.net_command == "status":
+        data = net_host.status_data()
+        if args.json:
+            print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print(net_host.format_status(data))
+        return 0
+
+    if args.net_command == "setup":
+        try:
+            lines = net_host.setup(
+                dry_run=args.dry_run, interface=args.interface
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        for line in lines:
+            print(line)
+        return 0
+
+    if args.net_command == "teardown":
+        try:
+            lines = net_host.teardown(
+                dry_run=args.dry_run, interface=args.interface
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        for line in lines:
+            print(line)
+        return 0
+
+    print(
+        "Error: usa `vvm net status`, `vvm net setup` o `vvm net teardown`.",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def _textual_available() -> bool:
@@ -742,6 +972,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_ps(args)
     if args.command == "profiles":
         return cmd_profiles(args)
+    if args.command == "net":
+        return cmd_net(args)
     if args.command == "tui":
         return cmd_tui(args)
     parser.print_help()

@@ -16,6 +16,8 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from vvm import net
+
 # Binario de QEMU por defecto. La TUI lo recibe del CLI o usa esta constante,
 # sin repetir el nombre del ejecutable en su propio código.
 DEFAULT_QEMU = "qemu-system-x86_64"
@@ -51,6 +53,10 @@ class VmConfig:
     # pueda leer y teclear en el guest sin robar el terminal.
     serial_mode: str = "stdio"
     serial_sock: str | None = None
+    # Red de la sesión: sin `nets` la línea conserva `-nic none` byte a byte.
+    nets: tuple[net.NetAttachment, ...] = ()
+    nic_model: str = "virtio"
+    guest_ip: str | None = None
 
 
 def _validate_config(config: VmConfig) -> None:
@@ -117,6 +123,12 @@ def _validate_config(config: VmConfig) -> None:
         raise ValueError(f"--disk no puede ser negativo: {config.disk_mb} MB")
     if config.cpus <= 0:
         raise ValueError(f"--cpus debe ser mayor que cero: {config.cpus}")
+    net.validate(
+        config.nets,
+        nic_model=config.nic_model,
+        guest_ip=config.guest_ip,
+        image=has_image,
+    )
 
 
 def _serial_args(config: VmConfig) -> list[str]:
@@ -199,29 +211,39 @@ def build_cmd(
                 "-drive",
                 f"file=/dev/fd/{disk_fd},format=raw,if=virtio,cache=writethrough",
             ]
+        if config.nets:
+            cmd += net.build_args(config.nets, config.nic_model)
+        else:
+            cmd += ["-nic", "none"]
         cmd += [
-            "-nic",
-            "none",
             "-display",
             "gtk",
         ]
         cmd += _serial_args(config)
         return cmd
 
+    append = "console=ttyS0"
+    guest_ip = net.guest_ip_append(config.guest_ip)
+    if guest_ip is not None:
+        append += f" {guest_ip}"
     cmd += [
         "-kernel",
         config.kernel,
         "-initrd",
         config.initrd,
         "-append",
-        "console=ttyS0",
+        append,
     ]
     if config.disk_mb > 0:
         cmd += [
             "-drive",
             f"file=/dev/fd/{disk_fd},format=raw,if=virtio,cache=writethrough",
         ]
-    cmd += ["-nic", "none", "-display", "none"]
+    if config.nets:
+        cmd += net.build_args(config.nets, config.nic_model)
+    else:
+        cmd += ["-nic", "none"]
+    cmd += ["-display", "none"]
     cmd += _serial_args(config)
     return cmd
 

@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,11 @@ import pytest
 pytest.importorskip("textual")
 pytest.importorskip("pyte")
 
+from textual.containers import VerticalScroll  # noqa: E402
 from textual.widgets import Button, DataTable, Input, Select, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
-from vvm import cli, host_check, profiles, vm  # noqa: E402
+from vvm import cli, host_check, net_host, profiles, vm  # noqa: E402
 from vvm.console import ConsoleSnapshot, Span  # noqa: E402
 from vvm.tui.app import VvmApp  # noqa: E402
 from vvm.tui.screens import (
@@ -33,7 +35,11 @@ from vvm.tui.screens import (
     ReportScreen,
     VmMenuScreen,
 )
-from vvm.tui.widgets import ConsoleView, SessionPanel  # noqa: E402
+from vvm.tui.widgets import (  # noqa: E402
+    ConsoleView,
+    SessionPanel,
+    copy_selected_text,
+)
 
 SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
 ROOT = Path(__file__).resolve().parents[1]
@@ -396,6 +402,10 @@ def test_qemu_true_termina_y_muestra_el_informe_sin_cerrar_la_app(
             tab = app.main_screen.tab_for(runtime_id)
             assert tab is not None
             assert tab.symbol == "○"
+            await pilot.pause()
+            scroll = tab.query_one(".session-report", VerticalScroll)
+            assert scroll.display is True
+            assert scroll.max_scroll_y > 0
             assert "Informe de sesión VVM" in app.export_text()
             await _close_active_and_wait(pilot, app)
             assert isinstance(app.screen, ProfilesScreen)
@@ -959,6 +969,225 @@ def test_el_formulario_anade_un_perfil_a_un_toml_existente(
     assert loaded.get("live").image == str(iso)
 
 
+def test_el_formulario_guarda_red_y_publicar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _profiles_file(tmp_path)
+    kernel, initrd = _boot(tmp_path)
+    app = VvmApp(
+        profiles_path=target,
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+
+            app.screen.query_one("#profile-name", Input).value = "red"
+            app.screen.query_one("#profile-source", Select).value = "kernel"
+            app.screen.query_one("#profile-kernel", Input).value = str(kernel)
+            app.screen.query_one("#profile-initrd", Input).value = str(initrd)
+            app.screen.query_one("#profile-mem", Input).value = "256"
+            app.screen.query_one("#profile-disk", Input).value = "0"
+            app.screen.query_one("#profile-net", Input).value = (
+                "lab:red1, nat"
+            )
+            app.screen.query_one("#profile-publish", Input).value = "8080:80"
+            app.screen.query_one("#profile-guest-ip", Input).value = (
+                "10.9.9.10/24"
+            )
+            await pilot.click("#save")
+            await pilot.pause()
+
+            assert isinstance(app.screen, ProfilesScreen)
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+    loaded = profiles.load_profiles(target)
+    profile = loaded.get("red")
+    assert profile.net == ("lab:red1", "nat")
+    assert profile.publish == ("8080:80",)
+    assert profile.guest_ip == "10.9.9.10/24"
+    text = target.read_text(encoding="utf-8")
+    assert 'net = ["lab:red1", "nat"]' in text
+    assert 'publish = ["8080:80"]' in text
+
+
+def test_editar_un_perfil_conserva_su_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _profiles_file(tmp_path)
+    text = target.read_text(encoding="utf-8")
+    text = text.replace(
+        'disk_mb = 8\n',
+        'disk_mb = 8\nnet = ["lab:red1", "nat"]\npublish = ["8080:80"]\n',
+    )
+    target.write_text(text, encoding="utf-8")
+    app = VvmApp(
+        profiles_path=target,
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            assert (
+                app.screen.query_one("#profile-net", Input).value
+                == "lab:red1, nat"
+            )
+            app.screen.query_one("#profile-mem", Input).value = "512"
+            await pilot.click("#save")
+            await pilot.pause()
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+    profile = profiles.load_profiles(target).get("min")
+    assert profile.mem_mb == 512
+    assert profile.net == ("lab:red1", "nat")
+    assert profile.publish == ("8080:80",)
+
+
+def test_la_pestana_muestra_la_red_de_la_sesion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.red]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["lab:red1", "nat"]
+guest_ip = "10.9.9.10/24"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "vvm.session.net.ensure_hub",
+        lambda segment: tmp_path / f"{segment}.sock",
+    )
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "red: lab:red1 + nat" in app.export_text()
+                assert "ip=10.9.9.10/24" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_la_pestana_sin_guest_ip_sugiere_dhcp_en_nat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.nat]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["nat"]
+""",
+        encoding="utf-8",
+    )
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "el guest pide DHCP" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_la_pestana_sin_guest_ip_sugiere_la_red_de_br0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.br0]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["bridge:br0"]
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        net_host,
+        "resolve_bridge",
+        lambda name=None: net_host.BridgeStatus(
+            name="br0", kind="hostonly", detail="solo-host: sin puerto"
+        ),
+    )
+    monkeypatch.setattr(net_host, "check_bridge_helper", lambda _name: None)
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "192.168.77.10/24" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_el_formulario_rechaza_un_nombre_duplicado(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):
@@ -1020,6 +1249,14 @@ def test_invariante_sin_rutas_proc_en_la_tui():
             assert "/proc/" not in path.read_text(
                 encoding="utf-8", errors="replace"
             )
+
+
+def test_invariante_sin_subprocess_en_la_tui():
+    for path in (ROOT / "vvm" / "tui").rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert "subprocess" not in text
+            assert "Popen" not in text
 
 
 def test_editar_un_perfil_existente_conserva_el_resto(
@@ -1349,3 +1586,81 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
 def test_sin_paleta_de_comandos():
     """La paleta de Textual solo ofrece tema/salir/teclas/captura: no va en VVM."""
     assert VvmApp.ENABLE_COMMAND_PALETTE is False
+
+def test_la_rueda_de_la_consola_pagina_el_historial():
+    class FakeConsole:
+        def __init__(self):
+            self.calls = []
+
+        def page_up(self):
+            self.calls.append("up")
+
+        def page_down(self):
+            self.calls.append("down")
+
+    console = FakeConsole()
+    view = ConsoleView(console)  # type: ignore[arg-type]
+    view.refresh_view = lambda: None
+
+    view.on_mouse_scroll_up(SimpleNamespace(stop=lambda: None))
+    view.on_mouse_scroll_down(SimpleNamespace(stop=lambda: None))
+
+    assert console.calls == ["up", "down"]
+
+
+
+def test_console_view_pega_en_el_guest_solo_en_captura():
+    class FakeConsole:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, data):
+            self.sent.append(data)
+            return True
+
+    console = FakeConsole()
+    view = ConsoleView(console)  # type: ignore[arg-type]
+    view.refresh_view = lambda: None
+    event = SimpleNamespace(
+        text="echo hola\n", stop=lambda: None, prevent_default=lambda: None
+    )
+
+    view.on_paste(event)
+    assert console.sent == []
+
+    view.capture = True
+    view.on_paste(event)
+    assert console.sent == [b"echo hola\r"]
+
+
+def test_copy_selected_text_copia_la_seleccion(monkeypatch):
+    class FakeScreen:
+        def __init__(self, text):
+            self.text = text
+
+        def get_selected_text(self):
+            return self.text
+
+    class FakeApp:
+        def __init__(self, text):
+            self.screen = FakeScreen(text)
+            self.copied = []
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
+    app = FakeApp("hola")
+    message = copy_selected_text(app)
+    assert message is not None and "OSC 52" in message
+    assert app.copied == ["hola"]
+
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: "wl-copy")
+    con_backend = FakeApp("hola")
+    message = copy_selected_text(con_backend)
+    assert message is not None and "wl-copy" in message
+    assert con_backend.copied == []
+
+    vacia = FakeApp(None)
+    assert copy_selected_text(vacia) is None
+    assert vacia.copied == []

@@ -89,6 +89,11 @@ class SessionExtras:
     # Otras VMs vivas cuando arrancó esta: su actividad entra en el delta global
     # de Shmem. `0` mantiene el informe byte a byte igual que antes.
     other_sessions: int = 0
+    # Descripciones ya renderizadas de cada NIC, en orden (`net.describe()`).
+    # Vacío = la sesión no tenía red, y el informe no gana ninguna línea.
+    nets: tuple[str, ...] = ()
+    # IP del guest ya renderizada (`ip=dhcp`, `estática 10.9.9.10/24`).
+    guest_ip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -407,6 +412,7 @@ def build_report(
         "   - DMA y Thunderbolt: no se comprueban.",
         "   - cold boot: no se comprueba.",
         "   - journald y page cache: pendiente.",
+        *_net_lines(details),
         "   - la propia herramienta (VVM): no se audita a sí misma.",
         "",
         "8. Veredicto",
@@ -433,6 +439,25 @@ def _format_memfds(names: list[str], measured: bool) -> str:
 
 def _delta(before: int, after: int) -> str:
     return f"{after - before:+d}"
+
+
+def _net_lines(extras: SessionExtras) -> list[str]:
+    """Sección 7: la red declarada por la sesión, si la hubo.
+
+    Sin NICs no se añade nada (el informe queda byte a byte como antes). Las
+    descripciones llegan ya renderizadas, así que el informe no depende de
+    `net.py` al reconstruirse desde el JSON.
+    """
+    lines: list[str] = []
+    if extras.nets:
+        lines.extend(f"   - Red de la sesión: {desc}" for desc in extras.nets)
+        lines.append(
+            "   - El tráfico de red del guest no se audita: es un canal de "
+            "salida declarado."
+        )
+    if extras.guest_ip is not None:
+        lines.append(f"   - IP del guest: {extras.guest_ip}")
+    return lines
 
 
 def _guest_io_note(extras: SessionExtras) -> str:
@@ -710,6 +735,8 @@ def _extras_to_dict(extras: SessionExtras) -> dict[str, object]:
         "log_path": extras.log_path,
         "log_size": extras.log_size,
         "other_sessions": extras.other_sessions,
+        "nets": list(extras.nets),
+        "guest_ip": extras.guest_ip,
     }
 
 
@@ -775,6 +802,13 @@ def _extras_from_dict(raw: object, path: Path) -> SessionExtras:
 
     process_io = _process_io_from_dict(raw.get("process_io"), path)
     wipe = _wipe_from_dict(raw.get("wipe"), path)
+    nets = _nets_from_dict(raw.get("nets", []), path)
+    guest_ip = raw.get("guest_ip")
+    if guest_ip is not None and (not isinstance(guest_ip, str) or not guest_ip):
+        raise ValueError(
+            f"El campo 'guest_ip' de la sesión {path} debe ser una cadena no "
+            "vacía o null."
+        )
     return SessionExtras(
         closure=closure,
         killed_after=float(killed_after) if killed_after is not None else None,
@@ -785,7 +819,21 @@ def _extras_from_dict(raw: object, path: Path) -> SessionExtras:
         log_path=log_path,
         log_size=log_size,
         other_sessions=other_sessions,
+        nets=nets,
+        guest_ip=guest_ip,
     )
+
+
+def _nets_from_dict(raw: object, path: Path) -> tuple[str, ...]:
+    """Descripciones de las NICs; un JSON antiguo sin la clave carga como `()`."""
+    if not isinstance(raw, (list, tuple)) or not all(
+        isinstance(item, str) and item for item in raw
+    ):
+        raise ValueError(
+            f"El campo 'nets' de la sesión {path} debe ser una lista de "
+            "cadenas no vacías."
+        )
+    return tuple(raw)
 
 
 def _process_io_from_dict(raw: object, path: Path) -> ProcessIO | None:

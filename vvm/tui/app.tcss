@@ -63,6 +63,17 @@ Footer {
     padding: 1 2;
 }
 
+.session-report {
+    height: 1fr;
+    border: round $primary;
+    margin: 0 1;
+}
+
+.session-report ReportView {
+    width: 100%;
+    padding: 1 2;
+}
+
 #form-scroll {
     height: 1fr;
     border: round $primary;

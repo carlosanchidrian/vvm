@@ -33,6 +33,7 @@ from .widgets import (
     SessionPanel,
     SessionRuntime,
     SessionTab,
+    copy_text,
 )
 
 
@@ -46,6 +47,11 @@ def _blocking(results: Sequence[CheckResult]) -> list[CheckResult]:
 
 def _warnings(results: Sequence[CheckResult]) -> list[CheckResult]:
     return [result for result in results if result.status != "OK"]
+
+
+def _split_values(text: str) -> tuple[str, ...]:
+    """Separa la lista escrita en el formulario: comas o espacios."""
+    return tuple(part for part in text.replace(",", " ").split() if part)
 
 
 def fill_profile_table(table: DataTable, profiles_file: profiles.Profiles) -> list[str]:
@@ -249,6 +255,24 @@ class ProfileFormScreen(Screen):
                 value=str(editing.cpus if editing else 1),
                 id="profile-cpus",
             )
+            yield Label("Red (nat, lab:<segmento>, bridge[:<puente>])")
+            yield Input(
+                value=", ".join(editing.net) if editing else "",
+                placeholder="lab:red1, nat",
+                id="profile-net",
+            )
+            yield Label("Publicar (solo nat)")
+            yield Input(
+                value=", ".join(editing.publish) if editing else "",
+                placeholder="8080:80",
+                id="profile-publish",
+            )
+            yield Label("IP del guest (solo kernel)")
+            yield Input(
+                value=(editing.guest_ip or "") if editing else "",
+                placeholder="dhcp o 10.9.9.10/24",
+                id="profile-guest-ip",
+            )
             yield Label("Log serie (solo CLI)")
             yield Input(
                 value=editing.serial_log or "" if editing else "",
@@ -306,6 +330,15 @@ class ProfileFormScreen(Screen):
         serial_log = self.query_one("#profile-log", Input).value.strip()
         headless = self.query_one("#profile-headless", Checkbox).value
         wipe = self.query_one("#profile-wipe", Checkbox).value
+        net_values = _split_values(
+            self.query_one("#profile-net", Input).value
+        )
+        publish_values = _split_values(
+            self.query_one("#profile-publish", Input).value
+        )
+        guest_ip = self.query_one("#profile-guest-ip", Input).value.strip()
+        if source == "iso":
+            guest_ip = ""
 
         if source == "iso":
             if not image:
@@ -332,6 +365,19 @@ class ProfileFormScreen(Screen):
             headless=headless,
             serial_log=serial_log or None,
             wipe=wipe,
+            net=net_values,
+            publish=publish_values,
+            no_uplink=(
+                self.editing.no_uplink
+                if self.editing is not None and "nat" in net_values
+                else False
+            ),
+            nic_model=(
+                self.editing.nic_model
+                if self.editing is not None
+                else "virtio"
+            ),
+            guest_ip=guest_ip or None,
         )
         vm._validate_config(profile.to_config())
         return profile
@@ -912,7 +958,7 @@ class VmMenuScreen(ModalScreen[None]):
             yield Static(
                 "n nueva VM   s parar   w wipe   r informe\n"
                 "←/→ cambiar pestaña   q cerrar esta VM   c Ctrl-C\n"
-                "esc volver",
+                "Ctrl-C copia   pega con el atajo del terminal   esc volver",
                 id="vm-menu-options",
             )
         yield Footer()
@@ -1038,12 +1084,7 @@ class ReportScreen(Screen):
         self.app.notify(f"Informe guardado en {path}")
 
     def action_copy(self) -> None:
-        try:
-            self.app.copy_to_clipboard(self.report)
-        except Exception:  # pragma: no cover - depende del portapapeles real
-            self.app.notify("El portapapeles no está disponible", severity="warning")
-            return
-        self.app.notify("Informe copiado al portapapeles")
+        self.notify(copy_text(self.app, self.report))
 
     def action_back(self) -> None:
         self.app.show_profiles()
