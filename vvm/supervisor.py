@@ -17,7 +17,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -173,6 +173,8 @@ class LiveSession:
     started_at: str
     serial: str
     serial_path: str | None = None
+    # `[]` en sesiones antiguas y en las que no pidieron red.
+    nets: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -272,6 +274,11 @@ def _live_from_document(document: object) -> LiveSession | None:
     serial_path = document["serial_path"]
     if serial_path is not None and not isinstance(serial_path, str):
         return None
+    nets = document.get("nets", [])
+    if not isinstance(nets, list) or not all(
+        isinstance(item, dict) for item in nets
+    ):
+        return None
     try:
         _check_id(document["id"])
     except ValueError:
@@ -286,6 +293,7 @@ def _live_from_document(document: object) -> LiveSession | None:
         started_at=document["started_at"],
         serial=document["serial"],
         serial_path=serial_path,
+        nets=[dict(item) for item in nets],
     )
 
 
