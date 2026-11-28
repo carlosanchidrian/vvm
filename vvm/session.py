@@ -20,7 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from vvm import audit, images, supervisor, vm
+from vvm import audit, images, net, supervisor, vm
 from vvm.host_check import CheckResult
 
 
@@ -215,6 +215,18 @@ class Session:
             self.session_id, directory = supervisor.reserve_session(self.label)
         else:
             directory = supervisor.prepare_session_dir(self.session_id)
+
+        # Red: el hub del segmento se arranca antes de construir la línea y las
+        # MAC se fijan una sola vez por sesión (nunca se heredan del perfil).
+        if self.config.nets:
+            for attachment in self.config.nets:
+                if attachment.kind == "lab":
+                    assert attachment.segment is not None
+                    net.ensure_hub(attachment.segment)
+            self.config = replace(
+                self.config, nets=net.assign_macs(self.config.nets)
+            )
+
         if self.config.serial_mode != "socket":
             return
         if not self.config.serial_sock:
@@ -251,6 +263,7 @@ class Session:
             started_at=supervisor.now_utc(),
             serial=self.config.serial_mode,
             serial_path=serial_path,
+            nets=[attachment.to_live() for attachment in self.config.nets],
         )
         try:
             supervisor.write_live(entry)
@@ -569,6 +582,8 @@ class Session:
             log_path=self.log_path or None,
             log_size=log_size,
             other_sessions=self.other_sessions,
+            nets=tuple(net.describe(attachment) for attachment in self.config.nets),
+            guest_ip=net.guest_ip_description(self.config.guest_ip),
         )
         self.report = audit.build_report(
             self.before,
