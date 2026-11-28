@@ -454,17 +454,28 @@ def _run_checked(runner: Runner, argv: list[str]) -> None:
         raise RuntimeError(f"falló {shlex.join(argv)}: {raw}".rstrip(": "))
 
 
-def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str, str]]:
-    """`nmcli -t -f NAME,DEVICE,TYPE,connection.interface-name con show`.
+def _nmcli_interface_name(runner: Runner, name: str) -> str:
+    """`connection.interface-name` de un perfil.
 
-    La cuarta columna permite encontrar el perfil inactivo de la interfaz
-    (`DEVICE` vacío pero `connection.interface-name=enp8s0`), que es justo el
-    que hay que desactivar al montar el puente.
+    No vale como campo de `nmcli con show -f`: solo se puede pedir con `-g`.
     """
     argv = [
-        "nmcli", "-t", "-f",
-        "NAME,DEVICE,TYPE,connection.interface-name", "con", "show",
+        "nmcli", "-g", "connection.interface-name", "con", "show", name,
     ]
+    result = runner(argv)
+    if getattr(result, "returncode", 0):
+        return ""
+    return (getattr(result, "stdout", "") or "").strip()
+
+
+def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str, str]]:
+    """Perfiles de NetworkManager con la interfaz a la que pertenecen.
+
+    `DEVICE` solo aparece en el perfil activo; para el inactivo se consulta
+    `connection.interface-name` perfil a perfil (`-g`), que es la única forma
+    que acepta `nmcli` para un campo de setting.
+    """
+    argv = ["nmcli", "-t", "-f", "NAME,DEVICE,TYPE", "con", "show"]
     result = runner(argv)
     if getattr(result, "returncode", 0):
         raw = getattr(result, "stderr", "") or getattr(result, "stdout", "")
@@ -479,8 +490,11 @@ def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str, str]]:
         parts = line.split(":")
         if len(parts) < 3:
             continue
-        interface_name = parts[3] if len(parts) > 3 else ""
-        rows.append((parts[0], parts[1], parts[2], interface_name))
+        name, device, kind = parts[0], parts[1], parts[2]
+        interface_name = device
+        if not interface_name:
+            interface_name = _nmcli_interface_name(runner, name)
+        rows.append((name, device, kind, interface_name))
     return rows
 
 

@@ -33,8 +33,15 @@ class FakeRunner:
     def __call__(self, argv):
         argv = list(argv)
         self.calls.append(argv)
+        if argv[:3] == ["nmcli", "-g", "connection.interface-name"]:
+            name = argv[-1]
+            for row in self.rows:
+                if row[0] == name:
+                    value = row[3] if len(row) > 3 else ""
+                    return FakeResult(stdout=f"{value}\n")
+            return FakeResult(stdout="\n")
         if argv[-2:] == ["con", "show"]:
-            out = "\n".join(":".join(row) for row in self.rows)
+            out = "\n".join(":".join(row[:3]) for row in self.rows)
             return FakeResult(stdout=f"{out}\n" if out else "")
         if argv[:2] == ["nmcli", "con"] and len(argv) > 2:
             if argv[2] == "add":
@@ -406,6 +413,27 @@ def test_old_profile_detecta_el_inactivo_por_interface_name():
     assert net_host._old_profile(rows, "enp8s0") == "netplan-enp8s0"
 
 
+def test_nmcli_connections_pregunta_interface_name_si_device_vacio():
+    runner = FakeRunner(
+        [("netplan-enp8s0", "", "802-3-ethernet", "enp8s0")]
+    )
+
+    rows = net_host._nmcli_connections(runner)
+
+    assert rows == [
+        ("netplan-enp8s0", "", "802-3-ethernet", "enp8s0")
+    ]
+    assert [
+        "nmcli",
+        "-g",
+        "connection.interface-name",
+        "con",
+        "show",
+        "netplan-enp8s0",
+    ] in runner.calls
+
+
+
 def test_setup_sin_root_falla_con_el_comando_exacto(tmp_path):
     with pytest.raises(ValueError) as error:
         net_host.setup(
@@ -551,9 +579,12 @@ def test_teardown_borra_en_orden_y_restaura_autoconnect(tmp_path):
     ]
     assert lines[-1] == f"# {net_host.HELPER_NOTE}"
     assert runner.calls[0] == [
-        "nmcli", "-t", "-f",
-        "NAME,DEVICE,TYPE,connection.interface-name", "con", "show",
+        "nmcli", "-t", "-f", "NAME,DEVICE,TYPE", "con", "show",
     ]
+    assert [
+        "nmcli", "-g", "connection.interface-name", "con", "show",
+        "netplan-enp8s0",
+    ] in runner.calls
 
 
 def test_teardown_dry_run_no_ejecuta(tmp_path):
