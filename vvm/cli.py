@@ -127,6 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IP",
         help="dhcp o IP/prefijo[,gateway] (solo --kernel/--initrd)",
     )
+    run.epilog = (
+        "Limitaciones de nat: ICMP solo al gateway 10.0.2.2 salvo "
+        "ping_group_range; sin sockets raw (nmap -sS cae a connect scan); "
+        "sin ARP ni broadcast; la entrada solo llega por los puertos "
+        "publicados."
+    )
 
     audit_parser = subparsers.add_parser("audit", help="informe de una sesión")
     audit_parser.add_argument(

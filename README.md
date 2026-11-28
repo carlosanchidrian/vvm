@@ -7,8 +7,8 @@ cerrar la sesión, la RAM, el disco y el medio del guest desaparecen con ella.
 
 Sin dependencias externas en el CLI: solo biblioteca estándar de Python 3.11+ y
 QEMU/KVM para una sesión real. La TUI es un extra opcional
-(`textual>=0.80` y `pyte>=0.8`): sin él, `check`, `run`, `audit`, `ps` y
-`profiles` funcionan igual.
+(`textual>=0.80` y `pyte>=0.8`): sin él, `check`, `run`, `audit`, `ps`,
+`profiles` y `net` funcionan igual.
 
 ## Requisitos
 
@@ -49,7 +49,7 @@ python3 -m vvm profiles [--json]
 
 Lee `$XDG_CONFIG_HOME/vvm/profiles.toml` (por defecto
 `~/.config/vvm/profiles.toml`) y lista cada perfil con su fuente (`ISO` o
-`kernel`), RAM, disco y red (siempre `none`). Las rutas del TOML expanden `~` y
+`kernel`), RAM, disco y red. Las rutas del TOML expanden `~` y
 las relativas se resuelven respecto al directorio del propio fichero. Una clave
 desconocida es un error: se listan las válidas y el fichero, sin ignorar erratas.
 La validación de combinaciones se delega en la misma que usa `run`.
@@ -63,6 +63,8 @@ mem_mb   = 4096
 disk_mb  = 256
 cpus     = 2
 wipe     = true
+net      = ["lab:red1", "nat"]
+publish  = ["8080:80"]
 
 [profiles.alpine-min]
 kernel     = "~/developing/vvm/poc/vmlinuz-virt"
@@ -71,10 +73,15 @@ mem_mb     = 512
 disk_mb    = 256
 headless   = false
 serial_log = "~/vvm-logs/alpine.log"
+guest_ip   = "10.9.9.10/24"
 ```
 
-`vvm run --profile NOMBRE` y `vvm check --profile NOMBRE` usan ese perfil. Los
-flags `--mem`, `--disk`, `--cpus` y `--wipe` sobrescriben el perfil; `--image`,
+`net` y `publish` son arrays de cadenas; una cadena suelta es un error. Las
+claves opcionales `no_uplink` (booleano), `nic_model` (`virtio` o `e1000e`) y
+`guest_ip` completan la red del perfil. `vvm run --profile NOMBRE` y
+`vvm check --profile NOMBRE` usan ese perfil. Los
+flags `--mem`, `--disk`, `--cpus`, `--wipe`, `--net`, `--publish`,
+`--no-uplink`, `--nic-model` y `--guest-ip` sobrescriben el perfil; `--image`,
 `--kernel` o `--initrd` junto a `--profile` son un error (la fuente la decide el
 perfil). Un perfil inexistente o un TOML ausente salen con código 2 y explican
 qué ruta o qué nombres se esperaban. La TUI permite crear, editar y eliminar
@@ -95,9 +102,10 @@ Lee el registro que cada sesión escribe en
 `$XDG_RUNTIME_DIR/vvm/sessions/<id>/live.json` (o el temporal del sistema) y
 lista solo las sesiones cuyo PID sigue vivo **y** es un QEMU VVM. Un PID
 reciclado no se presenta como VM: la entrada se poda de forma best-effort. La
-tabla muestra id, perfil, PID, RAM, disco, estado y tipo de consola; `--json`
+tabla muestra id, perfil, PID, RAM, disco, estado, red y tipo de consola; `--json`
 devuelve una lista ordenada por id, con claves ordenadas y sin datos volátiles
-como el uptime. Sin sesiones imprime `no hay sesiones vivas` y sale con 0.
+como el uptime, e incluye la lista `nets` (vacía en sesiones antiguas o sin
+red). Sin sesiones imprime `no hay sesiones vivas` y sale con 0.
 
 El id tiene la forma `<perfil>-<4 hex>` (el CLI usa `cli`). El runtime de cada
 sesión es un directorio `0700` con su socket serie y su `live.json`; el estado
@@ -110,6 +118,8 @@ python3 -m vvm run \
   (--image live.iso | --kernel vmlinuz-virt --initrd initramfs-virt | --profile NOMBRE) \
   [--mem 512] [--disk 256] [--cpus 1] [--wipe] \
   [--headless --log /tmp/vvm-serial.log] \
+  [--net nat|lab:<segmento>|bridge[:<puente>]] [--publish 8080:80] \
+  [--no-uplink] [--nic-model virtio|e1000e] [--guest-ip dhcp|IP/prefijo[,gw]] \
   [--report informe.txt] [--qemu qemu-system-x86_64] \
   [--dry-run] [--force]
 ```
@@ -181,6 +191,63 @@ Detalles:
   foto del cierre, no una promesa sobre los últimos milisegundos.
 - Para salir de una sesión interactiva: **Ctrl-A x**.
 
+### Red: `nat`, `lab` y `bridge`
+
+Sin `--net`, la línea conserva `-nic none`: la VM no tiene ninguna interfaz.
+Cada `--net` añade una NIC en ese orden (máximo cuatro). Hay tres modos:
+
+| `--net` | Qué hace | Root |
+|---|---|---|
+| `nat` | slirp con salida a internet y puertos publicados | no |
+| `lab:<segmento>` | segmento L2 aislado entre VMs, con un hub propio | no |
+| `bridge` / `bridge:<if>` | la VM se ata a un puente existente con un `tap` | setup puntual |
+
+- **`nat`**: `-netdev user` y `-device virtio-net-pci` (o `e1000e`).
+  `--publish [tcp:|udp:][ip:]puerto:puerto_guest` se traduce a `hostfwd`; si no
+  se da IP, se ata a `127.0.0.1` para no publicar a la LAN por accidente.
+  `--no-uplink` añade `restrict=on` y deja solo los puertos publicados. El guest
+  recibe `10.0.2.15/24` por DHCP si su initramfs lo pide; en el netboot de
+  Alpine se configura a mano o con `--guest-ip`.
+  Limitaciones de slirp: ICMP solo al gateway `10.0.2.2` salvo
+  `ping_group_range`; no hay sockets raw (`nmap -sS` cae a connect scan), ni ARP
+  ni broadcast, y la entrada solo llega por los puertos publicados.
+- **`lab:<segmento>`**: `-netdev stream` a
+  `$XDG_RUNTIME_DIR/vvm/nets/<segmento>.sock`. El hub lo arranca la sesión bajo
+  demanda (`vvm/hub.py`), reenvía `[uint32 BE | trama Ethernet]` a todos los
+  peers y muere cuando se va el último peer (o a los 10 s si nunca llegó
+  ninguno). Las tramas viven en RAM y no salen del anfitrión. No hay DHCP:
+  cada VM lleva su IP estática (`guest_ip`) en el perfil.
+- **`bridge`**: `-netdev bridge` con un `tap` que crea QEMU. `--net bridge` sin
+  nombre elige `br-lan` si tiene un puerto de cable con carrier y, si no, `br0`
+  si es solo-host; el elegido se imprime al arrancar y va en el informe, nunca
+  cae en silencio. `--net bridge:<if>` usa ese puente o falla. El preflight
+  comprueba `/sys/class/net`, que `qemu-bridge-helper` sea setuid y que
+  `/etc/qemu/bridge.conf` permita el puente; no cambia permisos.
+
+La MAC es aleatoria por NIC y sesión (`52:54:00:xx:xx:xx`); no se fija en los
+perfiles para que dos VMs del mismo perfil no colisionen. `--dry-run` usa
+`52:54:00:00:00:00` como marcador. `--guest-ip` solo vale con
+`--kernel/--initrd`: añade `ip=` al `-append` (`dhcp` o
+`IP/prefijo[,gateway]`); un live se configura solo por DHCP.
+
+### `vvm net` — puentes y helper del host
+
+```bash
+python3 -m vvm net status [--json]
+sudo python3 -m vvm net setup [--interface enp8s0] [--dry-run]
+sudo python3 -m vvm net teardown [--dry-run]
+```
+
+`status` solo lee: clasifica `br-lan` y `br0` (`lan`, `hostonly`, `down`,
+`wifi`, `admin-down` o `missing`), dice si el helper y `bridge.conf` están
+listos y cuál elegiría `--net bridge`. `setup` crea los dos puentes con
+`nmcli`, desactiva el autoconnect del perfil viejo, pone el setuid del helper y
+añade los `allow` que falten a `bridge.conf` (con copia `.bak.<epoch>`); es
+idempotente. `teardown` borra los perfiles y devuelve el autoconnect; no toca el
+helper. `run` nunca ejecuta `setup`: si falta, falla y dice
+`sudo vvm net setup`. Con `--dry-run` los dos imprimen los comandos exactos sin
+necesitar root ni tocar nada.
+
 ### `vvm tui` — centro de control multi-VM
 
 ```bash
@@ -198,14 +265,17 @@ Pantallas y teclas:
 
 - **Perfiles**: `enter` arrancar, `c` pre-chequeo sin arrancar, `n` crear un
   perfil, `e` editar el seleccionado, `d` eliminarlo (con confirmación),
-  `a` último informe y `q` salir. Si el TOML no existe, la pantalla se abre
-  vacía y `n` permite crear el primero; el formulario valida las mismas reglas
-  que `run` y guarda los cambios de forma atómica. Un nombre duplicado se
-  rechaza sin sobrescribir y el nombre no se cambia al editar.
+  `a` último informe y `q` salir. El formulario tiene campos `Red` y `Publicar`
+  que se parsean con las mismas funciones que el CLI y se validan con
+  `vm._validate_config`; editar un perfil conserva su red. Si el TOML no existe,
+  la pantalla se abre vacía y `n` permite crear el primero; el formulario valida
+  las mismas reglas que `run` y guarda los cambios de forma atómica. Un nombre
+  duplicado se rechaza sin sobrescribir y el nombre no se cambia al editar.
 - **Pre-chequeo**: P1-P10 con estado, evidencia y remedio; `enter` seguir,
   `f` forzar, `r` repetir y `esc` volver.
 - **Centro de control**: una pestaña por VM. La cabecera muestra `● id · perfil ·
-  estado · uptime · RAM · PID`; debajo, el panel de I/O y memoria, la consola
+  estado · uptime · RAM · PID` y una segunda línea `red: …` con las NICs de la
+  sesión; debajo, el panel de I/O y memoria, la consola
   serie interactiva y el aviso de ventana GTK, wipe y consola. La etiqueta pasa
   por `●` viva, `◐` cerrando y `○` terminada. Al terminar una VM la pestaña no
   se cierra: sustituye la consola por su informe.
@@ -283,7 +353,9 @@ del propio informe, sin una línea en blanco adicional, tanto en `run` como en
 - `dump-guest-core=off` y `mem-merge=off` en `-machine`.
 - `file=/dev/fd/N`: ni el disco ni el ISO tienen ruta ni aparecen en `/dev/shm`.
 - `cache=writethrough`: ni `memfd` ni tmpfs soportan I/O directa.
-- `-nic none`: sin red.
+- `-nic none` si no hay `--net`; con red, `-netdev …` y `-device …` en su
+  lugar, en el orden de las flags. `nat` lleva `hostfwd`, `lab` apunta al socket
+  del hub y `bridge` al puente resuelto.
 - `RLIMIT_CORE=0` en el hijo: QEMU no deja core dumps.
 - En modo kernel, `-display none`; la consola serie va a `stdio` (CLI), a un
   fichero o a un socket Unix (TUI).
@@ -302,7 +374,16 @@ del propio informe, sin una línea en blanco adicional, tanto en `run` como en
 - Fuera del alcance del informe: `root`/`ptrace`, volcado en vivo (LiME/AVML),
   DMA/Thunderbolt, cold boot, `journald` y page cache, y la propia herramienta.
 - La herramienta no ejecuta `sudo`: si `vvm check` pide `swapoff`, lo propone y
-  eres tú quien decide.
+  eres tú quien decide. `vvm net setup` es la única excepción explícita: se
+  invoca a mano y con root; `run` nunca lo llama.
+- La red del guest no se audita: es un canal de salida declarado. `nat` sale con
+  la IP del anfitrión; un puente pone una MAC y un lease DHCP en la red; `lab`
+  no sale del anfitrión pero comparte segmento entre las VMs.
+- El hub de `lab` es un switch L2 en Python para laboratorio, no un switch de
+  producción: tiene un techo de tráfico y descarta tramas si el outbox de un
+  peer supera 1 MiB.
+- No hay DHCP propio en el segmento, ni IPv6, ni sniffing, ni macvtap, ni VNC,
+  ni `vvm attach`/QMP. Un puente sobre Wi-Fi no funciona.
 - No crea ni borra entradas de `/dev/shm` ajenas.
 - `--wipe` borra el disco de datos, no la RAM del guest (su `memfd` es de QEMU y
   muere con él; la remanencia DRAM queda fuera del modelo de amenaza) ni el ISO
@@ -325,13 +406,16 @@ vvm/
 ├── host_check.py   # comprobaciones del anfitrión con lectores sustituibles
 ├── images.py       # disco memfd + validación de kernel/initrd
 ├── vm.py           # línea de QEMU y ciclo de vida
+├── net.py          # modelo de NICs, MACs y línea de red
+├── hub.py          # hub L2 de lab (python -m vvm.hub)
+├── net_host.py     # /sys, helper y setup de puentes (vvm net)
 ├── session.py      # start/poll/stop/io/finish reutilizable por CLI y TUI
 ├── supervisor.py   # ids, runtime, live.json, vvm ps y guardia de grupo
 ├── console.py      # socket serie -> pantalla pyte -> teclas (único con pyte)
 ├── profiles.py     # perfiles TOML y validación delegada en vm
 ├── audit.py        # snapshots, informe y sesión en JSON
-├── cli.py          # argparse: check | run | audit | ps | profiles | tui
+├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 334 tests, sin KVM
+tests/              # 479 tests, sin KVM
 ```
