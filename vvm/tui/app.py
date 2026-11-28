@@ -22,6 +22,7 @@ from textual.widgets import Button, DataTable, Static, Tab
 
 from vvm import (
     audit,
+    clipboard,
     host_check,
     images,
     net_host,
@@ -43,9 +44,8 @@ from .screens import (
     ProfilePickerScreen,
     ProfilesScreen,
     ReportScreen,
-    VmMenuScreen,
 )
-from .widgets import ConsoleView, SessionRuntime, copy_selected_text
+from .widgets import ConsoleView, SessionRuntime
 
 # Ruta simbólica del pre-chequeo: P7/P9 solo miran la forma de la línea.
 _PRECHECK_SOCKET = "<socket>"
@@ -65,13 +65,8 @@ class VvmApp(App):
     ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
-        Binding("ctrl+g", "open_vm_menu", "Menú VM", priority=True, show=False),
         Binding(
-            "ctrl+c",
-            "guest_ctrl_c",
-            "Ctrl-C: copiar o al guest",
-            priority=True,
-            show=False,
+            "ctrl+g", "toggle_capture", "Consola", priority=True, show=False
         ),
         Binding(
             "ctrl+q",
@@ -152,6 +147,26 @@ class VvmApp(App):
             selected = None
         self.push_screen(
             ProfilesScreen(loaded, selected=selected, warning=warning)
+        )
+
+    # -- portapapeles -----------------------------------------------------
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """Copia de verdad y dice con qué: wl-copy/xclip antes que OSC 52.
+
+        Textual solo escribe OSC 52, que muchos terminales ignoran en silencio.
+        Todas las copias de la TUI pasan por aquí (la selección con Ctrl-C y el
+        informe con `y`), así que este es el único sitio que hay que arreglar.
+        """
+        backend = clipboard.copy(text)
+        if backend is not None:
+            self._clipboard = text
+            self.notify(f"Copiado al portapapeles ({backend})")
+            return
+        super().copy_to_clipboard(text)
+        self.notify(
+            "Enviado al portapapeles del terminal (OSC 52); "
+            "si no aparece, selecciona con Shift y copia"
         )
 
     # -- configuración y pre-chequeo -------------------------------------
@@ -533,42 +548,6 @@ class VvmApp(App):
         if tab is not None:
             tab.show_report(runtime.report)
 
-    def send_ctrl_c(self, runtime_id: str) -> None:
-        runtime = self.sessions.get(runtime_id)
-        if runtime is None:
-            return
-        tab = self._tab(runtime)
-        if tab is not None:
-            tab.send_ctrl_c()
-        else:
-            runtime.console.send(b"\x03")
-
-    def action_guest_ctrl_c(self) -> None:
-        """Ctrl-C: copia la selección si la hay; si no, va al guest."""
-        if self.main_screen is None or self.screen is not self.main_screen:
-            return
-        message = copy_selected_text(self)
-        if message is not None:
-            self.notify(message)
-            return
-        runtime_id = self.main_screen.active_runtime_id()
-        if runtime_id is None:
-            return
-        runtime = self.sessions.get(runtime_id)
-        tab = self._tab(runtime) if runtime is not None else None
-        if tab is None:
-            return
-        try:
-            view = tab.query_one(ConsoleView)
-        except NoMatches:
-            return
-        if view.capture:
-            runtime.console.send(b"\x03")
-
-    def switch_tab(self, offset: int) -> None:
-        if self.main_screen is not None:
-            self.main_screen.switch_tab(offset)
-
     # -- cierre total -----------------------------------------------------
 
     def confirm_close_all(self) -> None:
@@ -666,21 +645,26 @@ class VvmApp(App):
 
     # -- menú y perfiles --------------------------------------------------
 
-    def action_open_vm_menu(self) -> None:
-        if isinstance(self.screen, (CloseAllScreen, VmMenuScreen)):
-            return
-        if self.main_screen is None:
+    def action_toggle_capture(self) -> None:
+        """Ctrl-G entra o sale de la captura de teclado de la consola activa.
+
+        Es la única tecla que el guest no se come: mientras hay captura, todo
+        lo demás va a la consola serie. Fuera de ella, los atajos de `MainScreen`
+        (q, n, p, s, w, r) actúan sobre la VM de la pestaña activa.
+        """
+        if self.main_screen is None or self.screen is not self.main_screen:
             return
         runtime_id = self.main_screen.active_runtime_id()
         if runtime_id is None:
             return
-        runtime = self.sessions.get(runtime_id)
-        if runtime is None:
+        tab = self.main_screen.tab_for(runtime_id)
+        if tab is None:
             return
-        tab = self._tab(runtime)
-        if tab is not None:
+        view = tab.query_one(ConsoleView)
+        if view.capture:
             tab.leave_capture()
-        self.push_screen(VmMenuScreen(runtime))
+        else:
+            tab.enter_capture()
 
     def action_close_all_prompt(self) -> None:
         self.confirm_close_all()

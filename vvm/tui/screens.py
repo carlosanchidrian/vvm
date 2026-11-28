@@ -33,7 +33,6 @@ from .widgets import (
     SessionPanel,
     SessionRuntime,
     SessionTab,
-    copy_text,
 )
 
 
@@ -684,6 +683,9 @@ class MainScreen(Screen):
         ("q", "close_active", "Cerrar VM"),
         ("n", "new_vm", "Nueva VM"),
         ("p", "manage_profiles", "Perfiles"),
+        ("s", "stop_vm", "Parar"),
+        ("w", "toggle_wipe", "Wipe"),
+        ("r", "report", "Informe"),
     ]
 
     def __init__(self) -> None:
@@ -822,22 +824,6 @@ class MainScreen(Screen):
         runtime_id = active.removeprefix("pane-")
         return runtime_id if runtime_id in self.tabs_by_id else None
 
-    def switch_tab(self, offset: int) -> str | None:
-        if not self.pane_order:
-            return None
-        current = self.active_runtime_id()
-        index = (
-            self.pane_order.index(current)
-            if current in self.pane_order
-            else 0
-        )
-        index = (index + offset) % len(self.pane_order)
-        runtime_id = self.pane_order[index]
-        self.query_one(TabbedContent).active = self._pane_id(runtime_id)
-        self._focus_tab(runtime_id)
-        self.call_after_refresh(self._focus_tab, runtime_id)
-        return runtime_id
-
     def _focus_tab(self, runtime_id: str) -> None:
         """El foco debe caer en la pestaña visible, no en una oculta."""
         tab = self.tabs_by_id.get(runtime_id)
@@ -919,6 +905,22 @@ class MainScreen(Screen):
     def action_manage_profiles(self) -> None:
         self.app.open_new_vm()
 
+    def action_stop_vm(self) -> None:
+        """Para la VM activa sin retirar su pestaña: deja el informe a la vista."""
+        runtime_id = self.active_runtime_id()
+        if runtime_id is not None:
+            self.app.stop_session(runtime_id)
+
+    def action_toggle_wipe(self) -> None:
+        runtime_id = self.active_runtime_id()
+        if runtime_id is not None:
+            self.app.toggle_wipe(runtime_id)
+
+    def action_report(self) -> None:
+        runtime_id = self.active_runtime_id()
+        if runtime_id is not None:
+            self.app.show_report(runtime_id)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""
         if button_id == "home":
@@ -929,77 +931,6 @@ class MainScreen(Screen):
             self.activate_runtime(button_id.removeprefix("tabbtn-"))
         elif button_id.startswith("tabclose-"):
             self.app.close_session(button_id.removeprefix("tabclose-"))
-
-
-class VmMenuScreen(ModalScreen[None]):
-    """Menú de la VM activa; es la única salida de la captura de teclado."""
-
-    BINDINGS = [
-        ("n", "new_vm", "Nueva VM"),
-        ("s", "stop_vm", "Parar"),
-        ("w", "wipe", "Wipe"),
-        ("r", "report", "Informe"),
-        ("left", "prev_tab", "Anterior"),
-        ("right", "next_tab", "Siguiente"),
-        ("q", "close_vm", "Cerrar VM"),
-        ("c", "ctrl_c", "Ctrl-C al guest"),
-        ("escape", "dismiss_menu", "Volver"),
-    ]
-
-    def __init__(self, runtime: SessionRuntime) -> None:
-        super().__init__()
-        self.runtime = runtime
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="vm-menu"):
-            yield Static(
-                f"VM {self.runtime.id} · {self.runtime.label}", id="vm-menu-title"
-            )
-            yield Static(
-                "n nueva VM   s parar   w wipe   r informe\n"
-                "←/→ cambiar pestaña   q cerrar esta VM   c Ctrl-C\n"
-                "Ctrl-C copia   pega con el atajo del terminal   esc volver",
-                id="vm-menu-options",
-            )
-        yield Footer()
-
-    def action_dismiss_menu(self) -> None:
-        self.dismiss(None)
-
-    def action_new_vm(self) -> None:
-        self.dismiss(None)
-        self.app.open_vm_picker()
-
-    def action_stop_vm(self) -> None:
-        self.dismiss(None)
-        self.app.stop_session(self.runtime.id)
-
-    def action_wipe(self) -> None:
-        enabled = self.app.toggle_wipe(self.runtime.id)
-        self.query_one("#vm-menu-title", Static).update(
-            f"VM {self.runtime.id} · {self.runtime.label} · "
-            f"wipe {'sí' if enabled else 'no'}"
-        )
-
-    def action_report(self) -> None:
-        self.dismiss(None)
-        self.app.show_report(self.runtime.id)
-
-    def action_prev_tab(self) -> None:
-        self.dismiss(None)
-        self.app.switch_tab(-1)
-
-    def action_next_tab(self) -> None:
-        self.dismiss(None)
-        self.app.switch_tab(1)
-
-    def action_close_vm(self) -> None:
-        self.dismiss(None)
-        self.app.close_session(self.runtime.id)
-
-    def action_ctrl_c(self) -> None:
-        self.dismiss(None)
-        self.app.send_ctrl_c(self.runtime.id)
 
 
 class CloseAllScreen(ModalScreen[bool]):
@@ -1054,7 +985,7 @@ class ReportScreen(Screen):
 
     BINDINGS = [
         ("g", "save", "Guardar"),
-        ("y", "copy", "Copiar ruta"),
+        ("y", "copy", "Copiar informe"),
         ("escape", "back", "Volver"),
         ("q", "quit", "Salir"),
     ]
@@ -1084,7 +1015,7 @@ class ReportScreen(Screen):
         self.app.notify(f"Informe guardado en {path}")
 
     def action_copy(self) -> None:
-        self.notify(copy_text(self.app, self.report))
+        self.app.copy_to_clipboard(self.report)
 
     def action_back(self) -> None:
         self.app.show_profiles()

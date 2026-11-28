@@ -5,14 +5,13 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from rich.text import Text
 from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import DataTable, Static
 
-from vvm import audit, clipboard, net, profiles
+from vvm import audit, net, profiles
 from vvm.console import ConsoleSnapshot, SerialConsole, key_to_bytes, span_style
 from vvm.host_check import CheckResult
 from vvm.session import IOStats, Session
@@ -23,30 +22,6 @@ _STATE_SYMBOL = {"viva": "●", "cerrando": "◐", "terminada": "○", "arrancan
 
 def _format_kb(value: int) -> str:
     return f"{value} kB"
-
-
-def copy_text(app: Any, text: str) -> str:
-    """Copia `text` y devuelve el mensaje honesto de lo que ha pasado."""
-    backend = clipboard.copy(text)
-    if backend is not None:
-        return f"Copiado al portapapeles ({backend})"
-    try:
-        app.copy_to_clipboard(text)
-    except Exception:  # pragma: no cover - portapapeles real
-        return "No se pudo copiar: el portapapeles no está disponible"
-    return (
-        "Enviado al portapapeles del terminal (OSC 52); "
-        "si no aparece, selecciona con Shift y copia"
-    )
-
-
-def copy_selected_text(app: Any) -> str | None:
-    """Copia la selección de la pantalla; devuelve el mensaje o None."""
-    screen = getattr(app, "screen", None)
-    selected = screen.get_selected_text() if screen is not None else None
-    if not selected:
-        return None
-    return copy_text(app, selected)
 
 
 class CheckTable(DataTable):
@@ -218,7 +193,7 @@ class ConsoleView(Static):
     def enter_capture(self) -> None:
         self.capture = True
         self.add_class("capturing")
-        self.border_title = "CAPTURA — Ctrl-G menú"
+        self.border_title = "CAPTURA — Ctrl-G salir"
         self.focus()
 
     def leave_capture(self) -> None:
@@ -262,7 +237,7 @@ class ConsoleView(Static):
         if getattr(self.console, "paged", False):
             self.border_title = "HISTORIAL — rueda abajo para volver"
         elif self.capture:
-            self.border_title = "CAPTURA — Ctrl-G menú"
+            self.border_title = "CAPTURA — Ctrl-G salir"
         else:
             self.border_title = "Consola serie"
         self.refresh()
@@ -447,7 +422,7 @@ class SessionTab(Vertical):
                 hint.display = False
             else:
                 hint.display = True
-                hint.update("enter: consola · rueda: historial · Ctrl-G: menú")
+                hint.update("enter o Ctrl-G: consola · rueda: historial")
         except NoMatches:
             return
         if self._report_view is not None and self.runtime.report is not None:
@@ -479,9 +454,6 @@ class SessionTab(Vertical):
             self._console_view().refresh_view()
         except NoMatches:
             return
-
-    def send_ctrl_c(self) -> None:
-        self._console_view().send(b"\x03")
 
     def mark_finishing(self) -> None:
         self.runtime.finishing = True

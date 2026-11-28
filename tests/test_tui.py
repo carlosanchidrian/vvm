@@ -33,12 +33,10 @@ from vvm.tui.screens import (
     ProfileFormScreen,
     ProfilesScreen,
     ReportScreen,
-    VmMenuScreen,
 )
 from vvm.tui.widgets import (  # noqa: E402
     ConsoleView,
     SessionPanel,
-    copy_selected_text,
 )
 
 SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
@@ -298,9 +296,14 @@ async def _wait_state(
 
 
 async def _close_active_and_wait(pilot, app: VvmApp, timeout: float = 8.0) -> None:
-    """Cierra la VM activa desde el menú y deja tiempo al cierre."""
-    await pilot.press("ctrl+g")
-    await pilot.pause()
+    """Cierra la VM activa con q, saliendo antes de la captura si hace falta."""
+    runtime_id = app.main_screen.active_runtime_id() if app.main_screen else None
+    tab = app.main_screen.tab_for(runtime_id) if runtime_id else None
+    if tab is not None:
+        view = tab.query_one(ConsoleView)
+        if view.capture:
+            await pilot.press("ctrl+g")
+            await pilot.pause()
     await pilot.press("q")
     await pilot.pause(1.0)
     deadline = time.monotonic() + timeout
@@ -431,9 +434,6 @@ def test_s_para_el_fake_y_deja_el_informe_en_la_pestana(
                 await _wait_sessions(pilot, app, 1)
                 pids = _wait_lines(marker, 1)
                 runtime_id = next(iter(app.sessions))
-                await pilot.press("ctrl+g")
-                await pilot.pause()
-                assert isinstance(app.screen, VmMenuScreen)
                 await pilot.press("s")
                 await _wait_finished(pilot, app, runtime_id)
                 assert isinstance(app.screen, MainScreen)
@@ -479,8 +479,6 @@ def test_dos_vms_pestanas_y_cierre_granular(
                     tab = app.main_screen.tab_for(runtime_id)
                     assert tab is not None and tab.symbol == "●"
 
-                await pilot.press("ctrl+g")
-                await pilot.pause()
                 await pilot.press("q")
                 await pilot.pause(0.6)
 
@@ -542,12 +540,66 @@ def test_q_sin_captura_cierra_solo_la_vm_activa(
         _kill_marked_children(marker)
 
 
+def test_ctrl_g_alterna_la_captura_y_las_teclas_actuan_sobre_la_vm_activa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Ctrl-G ya no abre un menú: entra y sale de la consola; s/w/r la gobiernan."""
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                tab = await _wait_tab(pilot, app, runtime_id)
+                view = tab.query_one(ConsoleView)
+                assert view.capture is False
+
+                await pilot.press("ctrl+g")
+                await _wait_state(
+                    pilot, lambda: view.capture, "Ctrl-G no activó la captura"
+                )
+                assert view.border_title == "CAPTURA — Ctrl-G salir"
+
+                await pilot.press("ctrl+g")
+                await _wait_state(
+                    pilot, lambda: not view.capture, "Ctrl-G no salió de la captura"
+                )
+                assert view.border_title == "Consola serie"
+
+                # Sin captura, w cambia el wipe de la VM activa y s la para.
+                assert app.sessions[runtime_id].wipe is False
+                await pilot.press("w")
+                await pilot.pause()
+                assert app.sessions[runtime_id].wipe is True
+
+                await pilot.press("s")
+                await _wait_finished(pilot, app, runtime_id)
+                assert tab.symbol == "○"
+                assert app.sessions[runtime_id].report is not None
+
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_captura_envia_teclas_al_guest_y_ctrl_q_sigue_disponible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):
     marker = tmp_path / "qemu.pid"
     qemu = _looping_qemu(tmp_path, marker)
     created: list[object] = []
+    copiado: list[str] = []
+    monkeypatch.setattr(
+        "vvm.clipboard.copy", lambda text: copiado.append(text) or "wl-copy"
+    )
 
     class FakeConsole:
         def __init__(self, path: str) -> None:
@@ -612,6 +664,8 @@ def test_captura_envia_teclas_al_guest_y_ctrl_q_sigue_disponible(
 
                 fake = created[0]
                 assert fake.sent == [b"q", b"\x03", b"s"]
+                # Ctrl-C con captura es del guest: no toca el portapapeles.
+                assert copiado == []
 
                 await pilot.press("ctrl+q")
                 await pilot.pause()
@@ -1403,8 +1457,6 @@ def test_la_sesion_respeta_el_wipe_del_perfil(
                 await _start_first(pilot)
                 await _wait_sessions(pilot, app, 1)
                 runtime_id = next(iter(app.sessions))
-                await pilot.press("ctrl+g")
-                await pilot.pause()
                 await pilot.press("s")
                 await _wait_finished(pilot, app, runtime_id)
                 assert app.sessions[runtime_id].wipe is True
@@ -1495,7 +1547,7 @@ def test_la_pista_de_teclas_no_repite_el_footer_y_se_oculta_al_capturar(
                 tab = app.main_screen.active_tab()
                 pista = tab.query_one(".console-hint")
                 assert pista.display is True
-                assert "enter: consola" in str(pista.render())
+                assert "enter o Ctrl-G: consola" in str(pista.render())
                 # ni el `q` ni el cierre total se repiten: los lleva el footer
                 assert "cerrar" not in str(pista.render()).lower()
 
@@ -1633,34 +1685,41 @@ def test_console_view_pega_en_el_guest_solo_en_captura():
     assert console.sent == [b"echo hola\r"]
 
 
-def test_copy_selected_text_copia_la_seleccion(monkeypatch):
-    class FakeScreen:
-        def __init__(self, text):
-            self.text = text
-
-        def get_selected_text(self):
-            return self.text
-
-    class FakeApp:
-        def __init__(self, text):
-            self.screen = FakeScreen(text)
-            self.copied = []
-
-        def copy_to_clipboard(self, text):
-            self.copied.append(text)
-
-    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
-    app = FakeApp("hola")
-    message = copy_selected_text(app)
-    assert message is not None and "OSC 52" in message
-    assert app.copied == ["hola"]
+def test_copy_to_clipboard_prefiere_wl_copy_y_lo_dice(monkeypatch):
+    app = VvmApp(profiles_path=Path("/no/existe/profiles.toml"))
+    mensajes: list[str] = []
+    app.notify = lambda message, **kwargs: mensajes.append(message)  # type: ignore[method-assign]
 
     monkeypatch.setattr("vvm.clipboard.copy", lambda text: "wl-copy")
-    con_backend = FakeApp("hola")
-    message = copy_selected_text(con_backend)
-    assert message is not None and "wl-copy" in message
-    assert con_backend.copied == []
+    app.copy_to_clipboard("hola")
+    assert app.clipboard == "hola"
+    assert mensajes[-1] == "Copiado al portapapeles (wl-copy)"
 
-    vacia = FakeApp(None)
-    assert copy_selected_text(vacia) is None
-    assert vacia.copied == []
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
+    app.copy_to_clipboard("adiós")
+    assert app.clipboard == "adiós"
+    assert "OSC 52" in mensajes[-1]
+
+
+def test_ctrl_c_copia_la_seleccion_en_cualquier_pantalla(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Antes el Ctrl-C de la app tapaba el copiar de Textual fuera de MainScreen."""
+    copiado: list[str] = []
+    monkeypatch.setattr(
+        "vvm.clipboard.copy", lambda text: copiado.append(text) or "wl-copy"
+    )
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            await app.push_screen(ReportScreen("INFORME\nlinea 2\n"))
+            await pilot.pause()
+            assert isinstance(app.screen, ReportScreen)
+            app.screen.get_selected_text = lambda: "linea 2"  # type: ignore[method-assign]
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert copiado == ["linea 2"]
+
+    asyncio.run(run())
