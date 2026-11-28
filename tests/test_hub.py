@@ -68,7 +68,7 @@ def _start_hub(
     hub = Hub(path, idle_timeout=idle_timeout, max_outbox=max_outbox)
     thread = threading.Thread(target=hub.run, daemon=True)
     thread.start()
-    _wait_for(path.exists)
+    _wait_for(lambda: path.exists() and net.hub_alive(path))
     return hub, thread, path
 
 
@@ -193,7 +193,7 @@ def test_la_sonda_no_cuenta_como_peer_ni_mata_el_hub(tmp_path: Path):
     hub = Hub(path, idle_timeout=0.4)
     thread = threading.Thread(target=hub.run)
     thread.start()
-    _wait_for(path.exists)
+    _wait_for(lambda: path.exists() and net.hub_alive(path))
     probe = _connect(path)
     try:
         probe.sendall(net.PROBE_MAGIC)
@@ -224,7 +224,7 @@ def test_hub_sale_al_irse_el_ultimo_peer(tmp_path: Path):
     hub = Hub(path, idle_timeout=30.0)
     thread = threading.Thread(target=hub.run)
     thread.start()
-    _wait_for(path.exists)
+    _wait_for(lambda: path.exists() and net.hub_alive(path))
     client = _connect(path)
     try:
         _wait_for(lambda: len(hub.peers) == 1)
@@ -308,7 +308,7 @@ def test_modulo_hub_parsea_el_segmento(tmp_path: Path):
     )
     path = tmp_path / "vvm" / "nets" / "red3.sock"
     try:
-        _wait_for(path.exists)
+        _wait_for(lambda: path.exists() and net.hub_alive(path))
         client = _connect(path)
         client.sendall(_frame(_payload(32)))
         client.close()
