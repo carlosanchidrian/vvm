@@ -245,7 +245,10 @@ cuentan como cable: una VM viva en `br0` no lo convierte en `lan` ni rompe el
 auto. `setup` crea los dos puentes con
 `nmcli`, desactiva el autoconnect del perfil viejo, pone el setuid del helper y
 añade los `allow` que falten a `bridge.conf` (con copia `.bak.<epoch>`); es
-idempotente. `teardown` borra los perfiles y devuelve el autoconnect; no toca el
+idempotente. Sin cable **no activa** `br-lan`: lo deja creado y abajo, con
+`ipv4.never-default` para que nunca le quite la ruta a la Wi-Fi; con cable lo
+sube y deja que la VM salga por el router. `teardown` borra los perfiles y
+devuelve el autoconnect; no toca el
 helper. `run` nunca ejecuta `setup`: si falta, falla y dice
 `sudo vvm net setup`. Con `--dry-run` los dos imprimen los comandos exactos sin
 necesitar root ni tocar nada.
@@ -430,5 +433,5 @@ vvm/
 ├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 497 tests, sin KVM
+tests/              # 500 tests, sin KVM
 ```

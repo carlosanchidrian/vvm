@@ -514,7 +514,11 @@ def _old_profile(
     for name, device, _kind, interface_name in rows:
         if name in {LAN, LAN_PORT}:
             continue
-        if device == interface or interface_name == interface:
+        if (
+            device == interface
+            or interface_name == interface
+            or name == f"netplan-{interface}"
+        ):
             return name
     return None
 
@@ -549,6 +553,10 @@ def _add_port(interface: str) -> list[str]:
 
 def _con_up(name: str) -> list[str]:
     return ["nmcli", "con", "up", name]
+
+
+def _con_down(name: str) -> list[str]:
+    return ["nmcli", "con", "down", name]
 
 
 def _con_delete(name: str) -> list[str]:
@@ -672,6 +680,8 @@ def setup(
     def add(argv: list[str]) -> None:
         plan.append(argv)
 
+    carrier = _carrier_up(Path(sys_dir) / interface)
+
     # br0: solo-host.
     if HOSTONLY not in profiles:
         add(_add_bridge(HOSTONLY, hostonly=True))
@@ -687,15 +697,29 @@ def setup(
         old = _old_profile(rows, interface)
         if old is not None:
             add(["nmcli", "con", "mod", old, "connection.autoconnect", "no"])
-    if not _admin_up(LAN, sys_dir):
-        add(_con_up(LAN))
-    lan_ports = _bridge_ports(Path(sys_dir) / LAN)
-    if (
-        LAN_PORT not in profiles
-        or interface not in lan_ports
-        or not _admin_up(interface, sys_dir)
-    ):
-        add(_con_up(LAN_PORT))
+
+    # El puente nunca debe quitarle la ruta por defecto a la Wi-Fi.
+    add(["nmcli", "con", "mod", LAN, "ipv4.never-default", "yes"])
+
+    if carrier:
+        add(["nmcli", "con", "mod", LAN, "connection.autoconnect", "yes"])
+        add(["nmcli", "con", "mod", LAN_PORT, "connection.autoconnect", "yes"])
+        if not _admin_up(LAN, sys_dir):
+            add(_con_up(LAN))
+        lan_ports = _bridge_ports(Path(sys_dir) / LAN)
+        if (
+            LAN_PORT not in profiles
+            or interface not in lan_ports
+            or not _admin_up(interface, sys_dir)
+        ):
+            add(_con_up(LAN_PORT))
+    else:
+        # Sin cable no se activa: un puente «cableado» sin carrier deja a NM
+        # en «obteniendo IP», sin ruta, y confunde la conexión principal.
+        add(["nmcli", "con", "mod", LAN_PORT, "connection.autoconnect", "no"])
+        add(["nmcli", "con", "mod", LAN, "connection.autoconnect", "no"])
+        if _admin_up(LAN, sys_dir):
+            add(_con_down(LAN))
 
     plan.extend(helper_plan)
     conf_lines, conf_writer = _bridge_conf_plan(bridge_conf, dry_run=dry_run)

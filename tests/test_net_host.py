@@ -376,8 +376,9 @@ def test_setup_dry_run_devuelve_argv_dorado_y_no_toca_nada(tmp_path):
         "no ipv4.method auto ipv6.method ignore",
         "nmcli con add type ethernet ifname enp8s0 con-name br-lan-port "
         "controller br-lan port-type bridge",
-        "nmcli con up br-lan",
-        "nmcli con up br-lan-port",
+        "nmcli con mod br-lan ipv4.never-default yes",
+        "nmcli con mod br-lan-port connection.autoconnect no",
+        "nmcli con mod br-lan connection.autoconnect no",
         f"chmod u+s {helper}",
         f"mkdir -p {conf.parent}",
         f"printf '%s\\n' 'allow br0' 'allow br-lan' > {conf}",
@@ -411,6 +412,55 @@ def test_old_profile_detecta_el_inactivo_por_interface_name():
     ]
 
     assert net_host._old_profile(rows, "enp8s0") == "netplan-enp8s0"
+
+def test_setup_sin_cable_no_activa_br_lan(tmp_path):
+    sys_dir = tmp_path / "sys"
+    make_bridge(sys_dir, "br-lan")
+    make_device(sys_dir, "enp8s0", carrier=0)
+
+    lines = net_host.setup(
+        dry_run=True,
+        interface="enp8s0",
+        runner=fail_if_called,
+        is_root=False,
+        sys_dir=sys_dir,
+        helper=tmp_path / "helper",
+        bridge_conf=tmp_path / "conf",
+    )
+
+    assert "nmcli con mod br-lan ipv4.never-default yes" in lines
+    assert "nmcli con mod br-lan connection.autoconnect no" in lines
+    assert "nmcli con mod br-lan-port connection.autoconnect no" in lines
+    assert "nmcli con down br-lan" in lines
+    assert "nmcli con up br-lan" not in lines
+    assert "nmcli con up br-lan-port" not in lines
+
+
+def test_setup_con_cable_sube_el_puerto_y_deja_autoconnect(tmp_path):
+    sys_dir = tmp_path / "sys"
+    make_bridge(sys_dir, "br-lan")
+    make_device(sys_dir, "enp8s0", carrier=1)
+
+    lines = net_host.setup(
+        dry_run=True,
+        interface="enp8s0",
+        runner=fail_if_called,
+        is_root=False,
+        sys_dir=sys_dir,
+        helper=tmp_path / "helper",
+        bridge_conf=tmp_path / "conf",
+    )
+
+    assert "nmcli con mod br-lan connection.autoconnect yes" in lines
+    assert "nmcli con mod br-lan-port connection.autoconnect yes" in lines
+    assert "nmcli con up br-lan-port" in lines
+
+
+def test_old_profile_usa_el_nombre_netplan_si_no_hay_interface_name():
+    rows = [("netplan-enp8s0", "", "802-3-ethernet", "")]
+
+    assert net_host._old_profile(rows, "enp8s0") == "netplan-enp8s0"
+
 
 
 def test_nmcli_connections_pregunta_interface_name_si_device_vacio():
@@ -504,7 +554,6 @@ def test_setup_conserva_bridge_conf_y_crea_bak(tmp_path):
         bridge_conf=conf,
     )
 
-    assert len(lines) == 3
     conf_lines = [
         line for line in lines if line.startswith(("cp ", "printf "))
     ]
