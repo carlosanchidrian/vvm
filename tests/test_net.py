@@ -339,6 +339,11 @@ def test_guest_ip_description():
     assert net.guest_ip_description(None) is None
 
 
+def test_hostonly_guest_hint_sale_de_la_direccion_del_puente():
+    assert net.HOSTONLY_ADDRESS == "192.168.77.1/24"
+    assert net.hostonly_guest_hint() == "192.168.77.10/24"
+
+
 @pytest.mark.parametrize(
     "value",
     ["10.9.9.10", "10.9.9.10/33", "10.9.9.10/24,", "dhcp,10.9.9.1", "x"],

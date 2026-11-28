@@ -30,6 +30,8 @@ from typing import Any
 MAX_NICS = 4
 UNIX_SOCKET_MAX = 107
 DRY_RUN_MAC = "52:54:00:00:00:00"
+# Dirección del puente solo-host que crea `vvm net setup` (SPEC §14).
+HOSTONLY_ADDRESS = "192.168.77.1/24"
 _MAC_PREFIX = "52:54:00"
 HUB_IDLE_SECONDS = 10.0
 HUB_START_TIMEOUT = 2.0
@@ -502,6 +504,13 @@ def guest_ip_description(value: str | None) -> str | None:
         return "ip=dhcp"
     body, _, _gateway = canonical.partition(",")
     return f"estática {body}"
+
+
+def hostonly_guest_hint() -> str:
+    """IP de ejemplo para un guest en `br0`, derivada de HOSTONLY_ADDRESS."""
+    address, _, prefix = HOSTONLY_ADDRESS.partition("/")
+    base = address.rsplit(".", 1)[0]
+    return f"{base}.10/{prefix}"
 
 
 def nic_model_or_default(value: str | None) -> str:

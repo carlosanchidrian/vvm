@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from vvm import net
+
 # Rutas y nombres de convención del tramo (§5, §14). Inyectables en los tests.
 SYS_NET = Path("/sys/class/net")
 HELPER = Path("/usr/lib/qemu/qemu-bridge-helper")
@@ -41,7 +43,7 @@ HOSTONLY = "br0"
 DEFAULT_INTERFACE = "enp8s0"
 
 LAN_PORT = "br-lan-port"
-HOSTONLY_ADDRESS = "192.168.77.1/24"
+HOSTONLY_ADDRESS = net.HOSTONLY_ADDRESS
 IFF_UP = 0x1
 WIFI_PREFIX = "wl"
 VIRTUAL_PORT_PREFIXES = ("tap", "veth", "vnet")

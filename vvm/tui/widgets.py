@@ -11,7 +11,7 @@ from textual.containers import Vertical
 from textual.css.query import NoMatches
 from textual.widgets import DataTable, Static
 
-from vvm import audit, profiles
+from vvm import audit, net, profiles
 from vvm.console import ConsoleSnapshot, SerialConsole, key_to_bytes, span_style
 from vvm.host_check import CheckResult
 from vvm.session import IOStats, Session
@@ -338,10 +338,19 @@ class SessionTab(Vertical):
                 parts.append(
                     "sin ip=: el guest pide DHCP (ip=dhcp o ip addr add …)"
                 )
-            elif "lab" in kinds or "bridge" in kinds:
+            elif "lab" in kinds:
                 parts.append(
                     "sin ip=: ip link set eth0 up; "
                     "ip addr add 10.9.9.10/24 dev eth0"
+                )
+            elif any(
+                attachment.kind == "bridge"
+                and attachment.bridge_class == "hostonly"
+                for attachment in self.runtime.session.config.nets
+            ):
+                parts.append(
+                    "sin ip=: ip link set eth0 up; "
+                    f"ip addr add {net.hostonly_guest_hint()} dev eth0"
                 )
             else:
                 parts.append("sin red")

@@ -19,7 +19,7 @@ pytest.importorskip("pyte")
 from textual.widgets import Button, DataTable, Input, Select, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
-from vvm import cli, host_check, profiles, vm  # noqa: E402
+from vvm import cli, host_check, net_host, profiles, vm  # noqa: E402
 from vvm.console import ConsoleSnapshot, Span  # noqa: E402
 from vvm.tui.app import VvmApp  # noqa: E402
 from vvm.tui.screens import (
@@ -1123,6 +1123,53 @@ net = ["nat"]
                 await _start_first(pilot)
                 await _wait_sessions(pilot, app, 1)
                 assert "el guest pide DHCP" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_la_pestana_sin_guest_ip_sugiere_la_red_de_br0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.br0]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["bridge:br0"]
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        net_host,
+        "resolve_bridge",
+        lambda name=None: net_host.BridgeStatus(
+            name="br0", kind="hostonly", detail="solo-host: sin puerto"
+        ),
+    )
+    monkeypatch.setattr(net_host, "check_bridge_helper", lambda _name: None)
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "192.168.77.10/24" in app.export_text()
                 await _close_active_and_wait(pilot, app)
                 await _quit_profiles(pilot, app)
 
