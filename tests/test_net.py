@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -106,6 +107,12 @@ def test_parse_attachments_dos_segmentos_distintos():
     ("values", "publishes", "no_uplink", "message"),
     [
         (["nat", "nat"], (), False, "solo puede haber un --net nat por sesión"),
+        (
+            ["bridge:br0", "bridge:br-lan"],
+            (),
+            False,
+            "solo puede haber un --net bridge por sesión",
+        ),
         (
             ["lab:red1", "lab:red1"],
             (),
@@ -338,7 +345,19 @@ def test_ensure_hub_reutiliza_un_socket_que_acepta(tmp_path: Path):
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(path))
     server.listen(1)
+
+    def answer_probe() -> None:
+        conn, _ = server.accept()
+        try:
+            conn.recv(len(net.PROBE_MAGIC))
+            conn.sendall(net.PROBE_REPLY)
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=answer_probe)
+    thread.start()
     try:
         assert net.ensure_hub("red1", runtime_root=tmp_path) == path
     finally:
+        thread.join(timeout=2.0)
         server.close()

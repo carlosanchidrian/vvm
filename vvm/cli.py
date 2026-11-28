@@ -394,11 +394,12 @@ def cmd_profiles(args: argparse.Namespace) -> int:
         print(json.dumps(entries, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
 
-    print(f"{'NOMBRE':<20} {'FUENTE':<8} {'RAM':>6} {'DISCO':>6} {'RED':<5}")
+    print(f"{'NOMBRE':<20} {'FUENTE':<8} {'RAM':>6} {'DISCO':>6} {'RED':<16}")
     for entry in entries:
         print(
             f"{entry['name']:<20} {entry['source']:<8} "
-            f"{entry['mem_mb']:>6} {entry['disk_mb']:>6} {entry['network']:<5}"
+            f"{entry['mem_mb']:>6} {entry['disk_mb']:>6} "
+            f"{entry['network']:<16}"
         )
     print(f"Perfiles: {loaded.path}")
     if loaded.default is not None:

@@ -38,19 +38,12 @@ class Peer:
     inbuf: bytearray = field(default_factory=bytearray)
     outbuf: bytearray = field(default_factory=bytearray)
     dropped: int = 0
+    checked: bool = False
 
 
 def _accepts(path: Path) -> bool:
-    """True si ya hay un hub escuchando en `path`."""
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(0.2)
-    try:
-        probe.connect(str(path))
-    except OSError:
-        return False
-    finally:
-        probe.close()
-    return True
+    """True si ya hay un hub vivo en `path` (sonda con respuesta)."""
+    return net.hub_alive(path)
 
 
 class Hub:
@@ -79,7 +72,7 @@ class Hub:
         self._server: socket.socket | None = None
         self._log_handle = None
         self._ever_peer = False
-        self._ever_traffic = False
+        self._ever_real_peer = False
 
     # -- registro ---------------------------------------------------------
 
@@ -172,8 +165,20 @@ class Hub:
             self._drop(peer)
             return
 
-        self._ever_traffic = True
         peer.inbuf += data
+        if not peer.checked:
+            raw = bytes(peer.inbuf)
+            if len(raw) < len(net.PROBE_MAGIC) and net.PROBE_MAGIC.startswith(raw):
+                return
+            peer.checked = True
+            if raw.startswith(net.PROBE_MAGIC):
+                try:
+                    peer.sock.sendall(net.PROBE_REPLY)
+                except OSError:
+                    pass
+                self._drop(peer, "sonda")
+                return
+            self._ever_real_peer = True
         while len(peer.inbuf) >= 4:
             length = struct.unpack("!L", peer.inbuf[:4])[0]
             if not MIN_FRAME <= length <= MAX_FRAME:
@@ -241,7 +246,7 @@ class Hub:
             while True:
                 now = time.monotonic()
                 if not self.peers:
-                    if self._ever_traffic:
+                    if self._ever_real_peer:
                         break
                     remaining = self.idle_timeout - (now - started)
                     if remaining <= 0:

@@ -188,13 +188,22 @@ def test_outbox_lleno_tira_tramas_y_las_cuenta(tmp_path: Path):
         _join(thread)
 
 
-def _wait_gone(path: Path, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not path.exists():
-            return
-        time.sleep(0.02)
-    raise AssertionError(f"{path} sigue existiendo")
+def test_la_sonda_no_cuenta_como_peer_ni_mata_el_hub(tmp_path: Path):
+    path = tmp_path / "hub.sock"
+    hub = Hub(path, idle_timeout=0.4)
+    thread = threading.Thread(target=hub.run)
+    thread.start()
+    _wait_for(path.exists)
+    probe = _connect(path)
+    try:
+        probe.sendall(net.PROBE_MAGIC)
+        assert _recv_exact(probe, len(net.PROBE_REPLY)) == net.PROBE_REPLY
+    finally:
+        probe.close()
+    time.sleep(0.1)
+    assert thread.is_alive()
+    _join(thread)
+    assert not path.exists()
 
 
 def test_hub_sin_peers_sale_a_los_idle_segundos(tmp_path: Path):

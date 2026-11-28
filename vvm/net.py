@@ -34,6 +34,8 @@ DRY_RUN_MAC = "52:54:00:00:00:00"
 _MAC_PREFIX = "52:54:00"
 HUB_IDLE_SECONDS = 10.0
 HUB_START_TIMEOUT = 2.0
+PROBE_MAGIC = b"VVMHUB?\n"
+PROBE_REPLY = b"VVMHUB!\n"
 
 _SEGMENT = re.compile(r"^[a-z0-9_-]{1,16}$")
 _MAC = re.compile(r"^52:54:00:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}$")
@@ -225,6 +227,11 @@ def parse_attachments(
     ]
     if len(nat_indexes) > 1:
         raise ValueError("solo puede haber un --net nat por sesión")
+    bridge_count = sum(
+        1 for attachment in attachments if attachment.kind == "bridge"
+    )
+    if bridge_count > 1:
+        raise ValueError("solo puede haber un --net bridge por sesión")
     if publishes and not nat_indexes:
         raise ValueError("--publish exige un --net nat")
     if no_uplink and not nat_indexes:
@@ -273,6 +280,11 @@ def validate(
     nat_count = sum(1 for attachment in nets if attachment.kind == "nat")
     if nat_count > 1:
         raise ValueError("solo puede haber un --net nat por sesión")
+    bridge_count = sum(
+        1 for attachment in nets if attachment.kind == "bridge"
+    )
+    if bridge_count > 1:
+        raise ValueError("solo puede haber un --net bridge por sesión")
 
     segments: set[str] = set()
     for attachment in nets:
@@ -488,17 +500,22 @@ def hub_socket_path(segment: str) -> Path:
     return runtime_net_dir() / f"{segment}.sock"
 
 
-def _socket_accepts(path: Path) -> bool:
-    """True si hay un hub escuchando en `path` (prueba de conexión real)."""
+def hub_alive(path: Path) -> bool:
+    """True si hay un hub escuchando en `path` y responde a la sonda.
+
+    La sonda es un handshake mínimo que el hub contesta y descarta: no cuenta
+    como peer ni retrasa el cierre del hub.
+    """
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(0.2)
+    probe.settimeout(0.3)
     try:
         probe.connect(str(path))
+        probe.sendall(PROBE_MAGIC)
+        return probe.recv(len(PROBE_REPLY)) == PROBE_REPLY
     except OSError:
         return False
     finally:
         probe.close()
-    return True
 
 
 def ensure_hub(
@@ -526,7 +543,7 @@ def ensure_hub(
         pass
 
     if path.exists():
-        if _socket_accepts(path):
+        if hub_alive(path):
             return path
         try:
             path.unlink()
@@ -549,7 +566,7 @@ def ensure_hub(
     )
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if path.exists() and _socket_accepts(path):
+        if path.exists() and hub_alive(path):
             return path
         time.sleep(0.02)
     raise RuntimeError(
