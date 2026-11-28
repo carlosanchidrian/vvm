@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from vvm import cli, host_check, profiles
+from vvm import cli, host_check, net, profiles, vm
 
 SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
 
@@ -1072,3 +1072,190 @@ def test_delete_default_entrecomillado_no_duplica_la_clave(tmp_path: Path):
     assert text.count("default") == 1
     assert 'default = "b"' in text
     assert profiles.load_profiles(target).default == "b"
+
+
+def _kernel_profile(tmp_path: Path, body: str) -> Path:
+    """Perfil de kernel con el cuerpo TOML extra al final del bloque."""
+    _boot(tmp_path)
+    return _write_profiles(
+        tmp_path,
+        f"""
+[profiles.lab]
+kernel = "vmlinuz"
+initrd = "initramfs"
+disk_mb = 0
+{body}
+""",
+    )
+
+
+def test_perfil_lee_net_y_publish_y_to_config_es_equivalente(
+    tmp_path: Path,
+):
+    path = _kernel_profile(
+        tmp_path,
+        """
+net = ["lab:red1", "nat"]
+publish = ["8080:80"]
+no_uplink = true
+nic_model = "e1000e"
+guest_ip = "10.9.9.10/24"
+""",
+    )
+
+    profile = profiles.load_profiles(path).get("lab")
+
+    assert profile.net == ("lab:red1", "nat")
+    assert profile.publish == ("8080:80",)
+    assert profile.no_uplink is True
+    assert profile.nic_model == "e1000e"
+    assert profile.guest_ip == "10.9.9.10/24"
+
+    config = profile.to_config()
+    assert [attachment.kind for attachment in config.nets] == ["lab", "nat"]
+    assert config.nets[0].segment == "red1"
+    assert config.nets[0].mac == net.DRY_RUN_MAC
+    assert config.nets[1].publishes[0].hostfwd() == "tcp:127.0.0.1:8080-:80"
+    assert config.nets[1].no_uplink is True
+    assert config.nic_model == "e1000e"
+    assert config.guest_ip == "10.9.9.10/24"
+
+    cmd = vm.build_cmd(config, disk_fd="<fd>")
+    socket = str(net.hub_socket_path("red1"))
+    tokens = [
+        "-netdev",
+        f"stream,id=net0,addr.type=unix,addr.path={socket}",
+        "-device",
+        f"e1000e,netdev=net0,mac={net.DRY_RUN_MAC}",
+        "-netdev",
+        "user,id=net1,restrict=on,hostfwd=tcp:127.0.0.1:8080-:80",
+        "-device",
+        f"e1000e,netdev=net1,mac={net.DRY_RUN_MAC}",
+    ]
+    start = cmd.index("-netdev")
+    assert cmd[start : start + len(tokens)] == tokens
+    assert (
+        "ip=10.9.9.10:::255.255.255.0::eth0:off"
+        in cmd[cmd.index("-append") + 1]
+    )
+
+
+def test_perfil_sin_red_sigue_siendo_nic_none(tmp_path: Path):
+    path = _kernel_profile(tmp_path, "")
+
+    cmd = vm.build_cmd(
+        profiles.load_profiles(path).get("lab").to_config(),
+        disk_fd="<fd>",
+    )
+
+    assert "-nic" in cmd
+    assert cmd[cmd.index("-nic") + 1] == "none"
+    assert "-netdev" not in cmd
+
+
+@pytest.mark.parametrize("key", ["net", "publish"])
+def test_perfil_con_cadena_suelta_en_array_falla(tmp_path: Path, key: str):
+    path = _kernel_profile(tmp_path, f'{key} = "nat"')
+
+    with pytest.raises(profiles.ProfilesError) as excinfo:
+        profiles.load_profiles(path)
+
+    message = str(excinfo.value)
+    assert f"la clave '{key}' del perfil 'lab' debe ser un array de cadenas" in message
+    assert str(path) in message
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        ('guest_ip = "192.168.1.2"', "--guest-ip '192.168.1.2' no vale"),
+        ('nic_model = "rtl8139"', "--nic-model 'rtl8139' no vale: virtio o e1000e"),
+        ('net = ["nat", "nat"]', "solo puede haber un --net nat por sesión"),
+        ("no_uplink = true", "--no-uplink solo vale con --net nat"),
+        ('net = ["lab:RED"]', "no vale: minúsculas, dígitos"),
+    ],
+)
+def test_perfil_con_red_invalida_es_profiles_error(
+    tmp_path: Path, body: str, fragment: str
+):
+    path = _kernel_profile(tmp_path, body)
+
+    with pytest.raises(profiles.ProfilesError) as excinfo:
+        profiles.load_profiles(path)
+
+    message = str(excinfo.value)
+    assert fragment in message
+    assert "perfil 'lab'" in message
+    assert str(path) in message
+
+
+def test_update_profile_conserva_net_y_publish_con_comentarios(
+    tmp_path: Path,
+):
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        (
+            "# cabecera\n"
+            "\n"
+            "[profiles.kali]\n"
+            "# kali con red\n"
+            'image = "/tmp/kali.iso"\n'
+            'net = ["lab:red1", "nat"]\n'
+            'publish = ["8080:80"]\n'
+            "\n"
+            "[profiles.min]\n"
+            '# intacto\n'
+            'image = "/tmp/min.iso"\n'
+        ),
+        encoding="utf-8",
+    )
+
+    profiles.update_profile(
+        target,
+        profiles.Profile(
+            name="kali",
+            image="/tmp/kali.iso",
+            mem_mb=4096,
+            disk_mb=0,
+            net=("lab:red1", "nat"),
+            publish=("8080:80", "udp:5353:53"),
+            no_uplink=True,
+            nic_model="e1000e",
+        ),
+    )
+
+    text = target.read_text(encoding="utf-8")
+    assert "# cabecera" in text
+    assert "# intacto" in text
+    assert 'net = ["lab:red1", "nat"]' in text
+    assert 'publish = ["8080:80", "udp:5353:53"]' in text
+    assert "no_uplink = true" in text
+    assert 'nic_model = "e1000e"' in text
+
+    reloaded = profiles.load_profiles(target)
+    kali = reloaded.get("kali")
+    assert kali.net == ("lab:red1", "nat")
+    assert kali.publish == ("8080:80", "udp:5353:53")
+    assert kali.no_uplink is True
+    assert kali.nic_model == "e1000e"
+    assert kali.mem_mb == 4096
+
+
+def test_round_trip_no_escribe_la_red_por_defecto(tmp_path: Path):
+    path = _kernel_profile(tmp_path, "")
+
+    config = profiles.load_profiles(path).get("lab").to_config()
+
+    assert config.nets == ()
+    assert config.nic_model == "virtio"
+    assert config.guest_ip is None
+
+    saved = profiles.update_profile(path, profiles.load_profiles(path).get("lab"))
+    text = path.read_text(encoding="utf-8")
+    assert "net =" not in text
+    assert "publish =" not in text
+    assert "no_uplink" not in text
+    assert "nic_model" not in text
+    assert "guest_ip" not in text
+    assert saved.get("lab").net == ()
+

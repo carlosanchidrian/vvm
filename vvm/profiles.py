@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from vvm import vm
+from vvm import net, vm
 
 VALID_PROFILE_KEYS = frozenset(
     {
@@ -30,12 +30,19 @@ VALID_PROFILE_KEYS = frozenset(
         "headless",
         "serial_log",
         "wipe",
+        "net",
+        "publish",
+        "no_uplink",
+        "nic_model",
+        "guest_ip",
     }
 )
 VALID_TOP_LEVEL_KEYS = frozenset({"default", "profiles"})
 _PATH_KEYS = frozenset({"image", "kernel", "initrd", "serial_log"})
 _INT_KEYS = frozenset({"mem_mb", "disk_mb", "cpus"})
-_BOOL_KEYS = frozenset({"headless", "wipe"})
+_BOOL_KEYS = frozenset({"headless", "wipe", "no_uplink"})
+_STRING_KEYS = frozenset({"nic_model", "guest_ip"})
+_STRING_ARRAY_KEYS = frozenset({"net", "publish"})
 
 
 class ProfilesError(ValueError):
@@ -63,6 +70,11 @@ class Profile:
     headless: bool = False
     serial_log: str | None = None
     wipe: bool = False
+    net: tuple[str, ...] = ()
+    publish: tuple[str, ...] = ()
+    no_uplink: bool = False
+    nic_model: str = "virtio"
+    guest_ip: str | None = None
 
     @property
     def source(self) -> str:
@@ -80,6 +92,13 @@ class Profile:
             cpus=self.cpus,
             headless=self.headless,
             serial_log=self.serial_log,
+            nets=net.parse_attachments(
+                self.net,
+                self.publish,
+                no_uplink=self.no_uplink,
+            ),
+            nic_model=self.nic_model or "virtio",
+            guest_ip=self.guest_ip,
         )
 
 
@@ -151,6 +170,23 @@ def _expect_type(
     return value
 
 
+def _expect_string_array(
+    name: str,
+    key: str,
+    value: Any,
+    path: Path,
+) -> tuple[str, ...]:
+    """`net`/`publish` son arrays de cadenas; una cadena suelta se explica."""
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) for item in value
+    ):
+        raise ProfilesError(
+            f"la clave {key!r} del perfil {name!r} debe ser un array de "
+            f"cadenas (en {path})"
+        )
+    return tuple(value)
+
+
 def _profile_from_table(
     name: str,
     table: Any,
@@ -178,6 +214,10 @@ def _profile_from_table(
             values[key] = _expect_type(name, key, raw, int, path)
         elif key in _BOOL_KEYS:
             values[key] = _expect_type(name, key, raw, bool, path)
+        elif key in _STRING_KEYS:
+            values[key] = _expect_type(name, key, raw, str, path)
+        elif key in _STRING_ARRAY_KEYS:
+            values[key] = _expect_string_array(name, key, raw, path)
         else:  # pragma: no cover - la lista de claves ya lo impide
             raise ProfilesError(
                 f"clave desconocida {key!r} en el perfil {name!r} de {path}"
@@ -252,6 +292,11 @@ def _toml_key(name: str) -> str:
     return name if _BARE_KEY.match(name) else _toml_string(name)
 
 
+def _toml_array(values: tuple[str, ...]) -> str:
+    """Array TOML de cadenas en una sola línea: `["lab:red1", "nat"]`."""
+    return "[" + ", ".join(_toml_string(value) for value in values) + "]"
+
+
 def _shorten_home(value: str) -> str:
     """Escribe bajo `~` las rutas que viven dentro del HOME del usuario."""
     home = str(Path.home())
@@ -280,6 +325,16 @@ def _profile_lines(profile: Profile) -> list[str]:
             f"serial_log = {_toml_string(_shorten_home(profile.serial_log))}"
         )
     lines.append(f"wipe = {'true' if profile.wipe else 'false'}")
+    if profile.net:
+        lines.append(f"net = {_toml_array(profile.net)}")
+    if profile.publish:
+        lines.append(f"publish = {_toml_array(profile.publish)}")
+    if profile.no_uplink:
+        lines.append("no_uplink = true")
+    if profile.nic_model and profile.nic_model != "virtio":
+        lines.append(f"nic_model = {_toml_string(profile.nic_model)}")
+    if profile.guest_ip is not None:
+        lines.append(f"guest_ip = {_toml_string(profile.guest_ip)}")
     return lines
 
 
