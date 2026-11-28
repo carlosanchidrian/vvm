@@ -37,6 +37,7 @@ PROBE_MAGIC = b"VVMHUB?\n"
 PROBE_REPLY = b"VVMHUB!\n"
 
 _SEGMENT = re.compile(r"^[a-z0-9_-]{1,16}$")
+_BRIDGE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 _MAC = re.compile(r"^52:54:00:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}$")
 
 NIC_MODELS = ("virtio", "e1000e")
@@ -146,6 +147,11 @@ def parse_net(value: str) -> NetAttachment:
                 f"--net desconocido {value!r}: usa nat, lab:<segmento> "
                 "o bridge[:<puente>]"
             )
+        if not _BRIDGE_NAME.match(bridge):
+            raise ValueError(
+                f"el puente {bridge!r} no vale: letras, dígitos, '.', "
+                "'-' y '_' (1–15)"
+            )
         return NetAttachment(kind="bridge", bridge=bridge)
     raise ValueError(
         f"--net desconocido {value!r}: usa nat, lab:<segmento> "
@@ -236,6 +242,16 @@ def parse_attachments(
     if no_uplink and not nat_indexes:
         raise ValueError("--no-uplink solo vale con --net nat")
 
+    seen_hosts: set[tuple[str, int]] = set()
+    for publish in publishes:
+        key = (publish.host_ip, publish.host_port)
+        if key in seen_hosts:
+            raise ValueError(
+                f"el puerto {publish.host_ip}:{publish.host_port} está "
+                "repetido en --publish"
+            )
+        seen_hosts.add(key)
+
     segments: set[str] = set()
     for attachment in attachments:
         if attachment.kind != "lab":
@@ -321,6 +337,13 @@ def validate(
                 "--net desconocido 'bridge:': usa nat, lab:<segmento> "
                 "o bridge[:<puente>]"
             )
+        if attachment.bridge is not None and not _BRIDGE_NAME.match(
+            attachment.bridge
+        ):
+            raise ValueError(
+                f"el puente {attachment.bridge!r} no vale: letras, dígitos, "
+                "'.', '-' y '_' (1–15)"
+            )
 
     if not guest_ip:
         return
@@ -329,6 +352,8 @@ def validate(
             "--guest-ip solo vale en modo kernel: el live se configura solo "
             "(DHCP)"
         )
+    if not nets:
+        raise ValueError("--guest-ip exige al menos un --net")
     parse_guest_ip(guest_ip)
 
 

@@ -41,7 +41,7 @@ class FakeRunner:
                 kind = argv[argv.index("type") + 1]
                 ifname = argv[argv.index("ifname") + 1]
                 name = argv[argv.index("con-name") + 1]
-                self.rows.append((name, ifname, kind))
+                self.rows.append((name, ifname, kind, ifname))
                 return FakeResult()
             if argv[2] == "delete":
                 self.rows = [row for row in self.rows if row[0] != argv[3]]
@@ -147,6 +147,18 @@ def test_br0_real_admin_up_operstate_down_sin_puertos_es_hostonly(tmp_path):
     make_bridge(sys_dir, "br0", up=True, operstate="down")
     status = net_host.classify_bridge("br0", sys_dir=sys_dir)
     assert status.kind == "hostonly"
+
+
+def test_un_tap_dentro_de_br0_no_lo_convierte_en_lan(tmp_path):
+    sys_dir = tmp_path / "sys"
+    make_bridge(sys_dir, "br0", ports={"tap0"})
+    make_device(sys_dir, "tap0", carrier=1)
+
+    status = net_host.classify_bridge("br0", sys_dir=sys_dir)
+
+    assert status.kind == "hostonly"
+    assert status.ports == ("tap0",)
+    assert net_host.resolve_bridge(None, sys_dir=sys_dir).name == "br0"
 
 
 # --- Resolución y mensajes exactos ----------------------------------------
@@ -367,6 +379,33 @@ def test_setup_dry_run_devuelve_argv_dorado_y_no_toca_nada(tmp_path):
     assert not conf.parent.exists()
 
 
+def test_setup_sube_el_puerto_aunque_la_interfaz_este_up(tmp_path):
+    sys_dir = tmp_path / "sys"
+    make_bridge(sys_dir, "br-lan")
+    make_device(sys_dir, "enp8s0", up=True)
+
+    lines = net_host.setup(
+        dry_run=True,
+        interface="enp8s0",
+        runner=fail_if_called,
+        is_root=False,
+        sys_dir=sys_dir,
+        helper=tmp_path / "helper",
+        bridge_conf=tmp_path / "conf",
+    )
+
+    assert "nmcli con up br-lan-port" in lines
+
+
+def test_old_profile_detecta_el_inactivo_por_interface_name():
+    rows = [
+        ("br0", "br0", "bridge", "br0"),
+        ("netplan-enp8s0", "", "802-3-ethernet", "enp8s0"),
+    ]
+
+    assert net_host._old_profile(rows, "enp8s0") == "netplan-enp8s0"
+
+
 def test_setup_sin_root_falla_con_el_comando_exacto(tmp_path):
     with pytest.raises(ValueError) as error:
         net_host.setup(
@@ -437,9 +476,13 @@ def test_setup_conserva_bridge_conf_y_crea_bak(tmp_path):
         bridge_conf=conf,
     )
 
-    assert len(lines) == 2
-    assert lines[0].startswith("cp -p ")
-    assert lines[1].startswith("printf ")
+    assert len(lines) == 3
+    conf_lines = [
+        line for line in lines if line.startswith(("cp ", "printf "))
+    ]
+    assert len(conf_lines) == 2
+    assert conf_lines[0].startswith("cp -p ")
+    assert conf_lines[1].startswith("printf ")
     backups = list(conf.parent.glob("bridge.conf.bak.*"))
     assert len(backups) == 1
     assert backups[0].read_text() == original
@@ -486,10 +529,10 @@ def test_teardown_borra_en_orden_y_restaura_autoconnect(tmp_path):
     make_bridge(sys_dir, "br-lan")
     make_device(sys_dir, "enp8s0")
     rows = [
-        ("br-lan-port", "enp8s0", "ethernet"),
-        ("br-lan", "br-lan", "bridge"),
-        ("br0", "br0", "bridge"),
-        ("netplan-enp8s0", "enp8s0", "ethernet"),
+        ("br-lan-port", "enp8s0", "ethernet", "enp8s0"),
+        ("br-lan", "br-lan", "bridge", "br-lan"),
+        ("br0", "br0", "bridge", "br0"),
+        ("netplan-enp8s0", "", "ethernet", "enp8s0"),
     ]
     runner = FakeRunner(rows)
 
@@ -508,7 +551,8 @@ def test_teardown_borra_en_orden_y_restaura_autoconnect(tmp_path):
     ]
     assert lines[-1] == f"# {net_host.HELPER_NOTE}"
     assert runner.calls[0] == [
-        "nmcli", "-t", "-f", "NAME,DEVICE,TYPE", "con", "show"
+        "nmcli", "-t", "-f",
+        "NAME,DEVICE,TYPE,connection.interface-name", "con", "show",
     ]
 
 

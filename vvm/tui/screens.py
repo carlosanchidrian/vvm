@@ -266,6 +266,12 @@ class ProfileFormScreen(Screen):
                 placeholder="8080:80",
                 id="profile-publish",
             )
+            yield Label("IP del guest (solo kernel)")
+            yield Input(
+                value=(editing.guest_ip or "") if editing else "",
+                placeholder="dhcp o 10.9.9.10/24",
+                id="profile-guest-ip",
+            )
             yield Label("Log serie (solo CLI)")
             yield Input(
                 value=editing.serial_log or "" if editing else "",
@@ -329,6 +335,9 @@ class ProfileFormScreen(Screen):
         publish_values = _split_values(
             self.query_one("#profile-publish", Input).value
         )
+        guest_ip = self.query_one("#profile-guest-ip", Input).value.strip()
+        if source == "iso":
+            guest_ip = ""
 
         if source == "iso":
             if not image:
@@ -367,11 +376,7 @@ class ProfileFormScreen(Screen):
                 if self.editing is not None
                 else "virtio"
             ),
-            guest_ip=(
-                self.editing.guest_ip
-                if self.editing is not None and source != "iso"
-                else None
-            ),
+            guest_ip=guest_ip or None,
         )
         vm._validate_config(profile.to_config())
         return profile

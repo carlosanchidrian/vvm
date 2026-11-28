@@ -113,6 +113,31 @@ def test_dry_run_bridge_resuelve_e_inyecta_el_puente(
     assert "bridge,id=net0,br=br0" in shlex.split(out)
 
 
+def test_dry_run_bridge_no_exige_el_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    monkeypatch.setattr(
+        net_host,
+        "resolve_bridge",
+        lambda name=None: net_host.BridgeStatus(
+            name="br0", kind="hostonly"
+        ),
+    )
+
+    def fail(_name: str) -> None:
+        raise ValueError("falta el helper")
+
+    monkeypatch.setattr(net_host, "check_bridge_helper", fail)
+
+    code, out, err = _dry_run(
+        tmp_path, "--net", "bridge", capsys=capsys
+    )
+
+    assert code == 0
+    assert err == ""
+    assert "bridge,id=net0,br=br0" in shlex.split(out)
+
+
 def test_dry_run_guest_ip_y_nic_model(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
@@ -168,6 +193,10 @@ def test_sin_net_la_linea_conserva_nic_none(
         (
             ["--net", "nat", "--guest-ip", "10.9.9.10"],
             "--guest-ip '10.9.9.10' no vale",
+        ),
+        (
+            ["--guest-ip", "dhcp"],
+            "--guest-ip exige al menos un --net",
         ),
     ],
 )

@@ -44,6 +44,7 @@ LAN_PORT = "br-lan-port"
 HOSTONLY_ADDRESS = "192.168.77.1/24"
 IFF_UP = 0x1
 WIFI_PREFIX = "wl"
+VIRTUAL_PORT_PREFIXES = ("tap", "veth", "vnet")
 
 ROOT_SETUP_ERROR = "vvm net setup necesita root: sudo vvm net setup"
 ROOT_TEARDOWN_ERROR = "vvm net teardown necesita root: sudo vvm net teardown"
@@ -131,6 +132,20 @@ def _bridge_ports(base: Path) -> tuple[str, ...]:
         return ()
 
 
+def _physical_ports(ports: Sequence[str]) -> tuple[str, ...]:
+    """Puertos que no son interfaces virtuales de QEMU/contenedores.
+
+    Un `tap` dentro del puente es una VM viva, no un cable: si se contara como
+    `lan`, el auto de `bridge` dejaría de ver el `br0` solo-host en cuanto se
+    arranca la primera VM.
+    """
+    return tuple(
+        port
+        for port in ports
+        if not port.startswith(VIRTUAL_PORT_PREFIXES)
+    )
+
+
 def classify_bridge(name: str, *, sys_dir: Path = SYS_NET) -> BridgeStatus:
     """Clasifica un puente en `missing`, `admin-down`, `wifi`, `lan`, `down`
     o `hostonly`. Solo lee; no ejecuta nada.
@@ -150,7 +165,10 @@ def classify_bridge(name: str, *, sys_dir: Path = SYS_NET) -> BridgeStatus:
         return BridgeStatus(name, "admin-down", detail="abajo (flags sin IFF_UP)")
 
     ports = _bridge_ports(base)
-    wifi = next((port for port in ports if port.startswith(WIFI_PREFIX)), None)
+    physical = _physical_ports(ports)
+    wifi = next(
+        (port for port in physical if port.startswith(WIFI_PREFIX)), None
+    )
     if wifi is not None:
         return BridgeStatus(
             name,
@@ -160,7 +178,7 @@ def classify_bridge(name: str, *, sys_dir: Path = SYS_NET) -> BridgeStatus:
             detail=f"puerto Wi-Fi {wifi}",
         )
 
-    for port in ports:
+    for port in physical:
         if _carrier_up(Path(sys_dir) / port):
             return BridgeStatus(
                 name,
@@ -170,16 +188,16 @@ def classify_bridge(name: str, *, sys_dir: Path = SYS_NET) -> BridgeStatus:
                 detail=f"LAN por {port}",
             )
 
-    if ports:
+    if physical:
         return BridgeStatus(
             name,
             "down",
             ports=ports,
-            port=ports[0],
-            detail=f"cable desconectado ({', '.join(ports)})",
+            port=physical[0],
+            detail=f"cable desconectado ({', '.join(physical)})",
         )
 
-    return BridgeStatus(name, "hostonly", detail="solo-host: sin puerto")
+    return BridgeStatus(name, "hostonly", ports=ports, detail="solo-host: sin puerto")
 
 
 def resolve_bridge(
@@ -434,9 +452,17 @@ def _run_checked(runner: Runner, argv: list[str]) -> None:
         raise RuntimeError(f"falló {shlex.join(argv)}: {raw}".rstrip(": "))
 
 
-def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str]]:
-    """`nmcli -t -f NAME,DEVICE,TYPE con show`, sin ejecutar nada si falla."""
-    argv = ["nmcli", "-t", "-f", "NAME,DEVICE,TYPE", "con", "show"]
+def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str, str]]:
+    """`nmcli -t -f NAME,DEVICE,TYPE,connection.interface-name con show`.
+
+    La cuarta columna permite encontrar el perfil inactivo de la interfaz
+    (`DEVICE` vacío pero `connection.interface-name=enp8s0`), que es justo el
+    que hay que desactivar al montar el puente.
+    """
+    argv = [
+        "nmcli", "-t", "-f",
+        "NAME,DEVICE,TYPE,connection.interface-name", "con", "show",
+    ]
     result = runner(argv)
     if getattr(result, "returncode", 0):
         raw = getattr(result, "stderr", "") or getattr(result, "stdout", "")
@@ -444,14 +470,15 @@ def _nmcli_connections(runner: Runner) -> list[tuple[str, str, str]]:
         raise RuntimeError(
             f"no hay nmcli o NetworkManager no responde: {raw}".rstrip(": ")
         )
-    rows: list[tuple[str, str, str]] = []
+    rows: list[tuple[str, str, str, str]] = []
     for line in (getattr(result, "stdout", "") or "").splitlines():
         if not line.strip():
             continue
         parts = line.split(":")
         if len(parts) < 3:
             continue
-        rows.append((parts[0], parts[1], parts[2]))
+        interface_name = parts[3] if len(parts) > 3 else ""
+        rows.append((parts[0], parts[1], parts[2], interface_name))
     return rows
 
 
@@ -461,11 +488,17 @@ def _admin_up(name: str, sys_dir: Path) -> bool:
 
 
 def _old_profile(
-    rows: Sequence[tuple[str, str, str]], interface: str
+    rows: Sequence[tuple[str, str, str, str]], interface: str
 ) -> str | None:
-    """Perfil previo de la interfaz (el que no es del puente propio)."""
-    for name, device, _kind in rows:
-        if device == interface and name not in {LAN, LAN_PORT}:
+    """Perfil previo de la interfaz, esté activo o inactivo.
+
+    `DEVICE` solo aparece en el perfil activo; el inactivo (`netplan-enp8s0`)
+    conserva la interfaz en `connection.interface-name`.
+    """
+    for name, device, _kind, interface_name in rows:
+        if name in {LAN, LAN_PORT}:
+            continue
+        if device == interface or interface_name == interface:
             return name
     return None
 
@@ -616,7 +649,7 @@ def setup(
         if (Path(sys_dir) / interface).is_dir():
             profiles.add(LAN_PORT)
     else:
-        profiles = {name for name, _device, _kind in rows}
+        profiles = {row[0] for row in rows}
 
     plan: list[list[str]] = []
 
@@ -640,7 +673,12 @@ def setup(
             add(["nmcli", "con", "mod", old, "connection.autoconnect", "no"])
     if not _admin_up(LAN, sys_dir):
         add(_con_up(LAN))
-    if not _admin_up(interface, sys_dir):
+    lan_ports = _bridge_ports(Path(sys_dir) / LAN)
+    if (
+        LAN_PORT not in profiles
+        or interface not in lan_ports
+        or not _admin_up(interface, sys_dir)
+    ):
         add(_con_up(LAN_PORT))
 
     plan.extend(helper_plan)
@@ -673,7 +711,7 @@ def teardown(
         raise ValueError(ROOT_TEARDOWN_ERROR)
 
     if dry_run:
-        rows: list[tuple[str, str, str]] = []
+        rows: list[tuple[str, str, str, str]] = []
         profiles = {
             name for name in AUTO_BRIDGES if (Path(sys_dir) / name).is_dir()
         }
@@ -682,7 +720,7 @@ def teardown(
         old = None
     else:
         rows = _nmcli_connections(runner)
-        profiles = {name for name, _device, _kind in rows}
+        profiles = {row[0] for row in rows}
         old = _old_profile(rows, interface)
 
     existing = {

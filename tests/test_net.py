@@ -41,6 +41,16 @@ def test_parse_net_tres_modos():
             "el segmento '" + "x" * 17 + "' no vale: minúsculas, dígitos, "
             "'-' y '_' (1–16)",
         ),
+        (
+            "bridge:br0,foo",
+            "el puente 'br0,foo' no vale: letras, dígitos, '.', '-' y '_' "
+            "(1–15)",
+        ),
+        (
+            "bridge:" + "b" * 16,
+            "el puente '" + "b" * 16 + "' no vale: letras, dígitos, '.', "
+            "'-' y '_' (1–15)",
+        ),
     ],
 )
 def test_parse_net_rechaza_con_mensaje_exacto(value: str, message: str):
@@ -120,6 +130,12 @@ def test_parse_attachments_dos_segmentos_distintos():
             "el segmento 'red1' está repetido en la misma sesión",
         ),
         (["lab:red1"], ["8080:80"], False, "--publish exige un --net nat"),
+        (
+            ["nat"],
+            ["8080:80", "8080:81"],
+            False,
+            "el puerto 127.0.0.1:8080 está repetido en --publish",
+        ),
         (["bridge"], (), True, "--no-uplink solo vale con --net nat"),
         (
             ["nat", "nat", "bridge", "lab:red1", "lab:red2"],
@@ -239,6 +255,12 @@ def test_validate_guest_ip_con_imagen():
         "--guest-ip solo vale en modo kernel: el live se configura solo "
         "(DHCP)"
     )
+
+
+def test_validate_guest_ip_sin_red():
+    with pytest.raises(ValueError) as error:
+        net.validate((), guest_ip="dhcp")
+    assert str(error.value) == "--guest-ip exige al menos un --net"
 
 
 def test_validate_socket_demasiado_largo(monkeypatch, tmp_path: Path):

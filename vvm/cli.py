@@ -333,7 +333,9 @@ def _apply_profile(args: argparse.Namespace) -> str | None:
     return None
 
 
-def _resolve_attachment(attachment: net.NetAttachment) -> net.NetAttachment:
+def _resolve_attachment(
+    attachment: net.NetAttachment, *, check_helper: bool = True
+) -> net.NetAttachment:
     """Resuelve el puente (auto o explícito) y comprueba el helper de QEMU."""
     if attachment.kind != "bridge":
         return attachment
@@ -342,7 +344,8 @@ def _resolve_attachment(attachment: net.NetAttachment) -> net.NetAttachment:
 
     resolved = net_host.resolve_bridge(attachment.bridge)
     name = getattr(resolved, "name", attachment.bridge)
-    net_host.check_bridge_helper(name)
+    if check_helper:
+        net_host.check_bridge_helper(name)
     return replace(
         attachment,
         bridge=name,
@@ -352,7 +355,7 @@ def _resolve_attachment(attachment: net.NetAttachment) -> net.NetAttachment:
 
 
 def _network_config(
-    args: argparse.Namespace, *, image: bool
+    args: argparse.Namespace, *, image: bool, check_helper: bool = True
 ) -> tuple[tuple[net.NetAttachment, ...], str | None, str, str | None]:
     """Parsea la red del CLI/perfil y la resuelve antes de construir la línea."""
     try:
@@ -371,7 +374,10 @@ def _network_config(
             image=image,
         )
         resolved = tuple(
-            _resolve_attachment(attachment) for attachment in attachments
+            _resolve_attachment(
+                attachment, check_helper=check_helper
+            )
+            for attachment in attachments
         )
     except ValueError as exc:
         return (), None, "virtio", str(exc)
@@ -594,7 +600,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
 
     nets, guest_ip, nic_model, net_error = _network_config(
-        args, image=bool(args.image)
+        args, image=bool(args.image), check_helper=not args.dry_run
     )
     if net_error is not None:
         print(f"Error: {net_error}", file=sys.stderr)

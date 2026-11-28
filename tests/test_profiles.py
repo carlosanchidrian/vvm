@@ -1168,7 +1168,10 @@ def test_perfil_con_cadena_suelta_en_array_falla(tmp_path: Path, key: str):
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [
-        ('guest_ip = "192.168.1.2"', "--guest-ip '192.168.1.2' no vale"),
+        (
+            'net = ["nat"]\nguest_ip = "192.168.1.2"',
+            "--guest-ip '192.168.1.2' no vale",
+        ),
         ('nic_model = "rtl8139"', "--nic-model 'rtl8139' no vale: virtio o e1000e"),
         ('net = ["nat", "nat"]', "solo puede haber un --net nat por sesión"),
         ("no_uplink = true", "--no-uplink solo vale con --net nat"),

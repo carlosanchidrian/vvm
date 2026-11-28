@@ -240,13 +240,21 @@ sudo python3 -m vvm net teardown [--interface enp8s0] [--dry-run]
 
 `status` solo lee: clasifica `br-lan` y `br0` (`lan`, `hostonly`, `down`,
 `wifi`, `admin-down` o `missing`), dice si el helper y `bridge.conf` están
-listos y cuál elegiría `--net bridge`. `setup` crea los dos puentes con
+listos y cuál elegiría `--net bridge`. Los puertos `tap*`, `veth*` y `vnet*` no
+cuentan como cable: una VM viva en `br0` no lo convierte en `lan` ni rompe el
+auto. `setup` crea los dos puentes con
 `nmcli`, desactiva el autoconnect del perfil viejo, pone el setuid del helper y
 añade los `allow` que falten a `bridge.conf` (con copia `.bak.<epoch>`); es
 idempotente. `teardown` borra los perfiles y devuelve el autoconnect; no toca el
 helper. `run` nunca ejecuta `setup`: si falta, falla y dice
 `sudo vvm net setup`. Con `--dry-run` los dos imprimen los comandos exactos sin
 necesitar root ni tocar nada.
+
+`vvm net setup` usa `controller`/`port-type` de NetworkManager ≥ 1.42; con
+versiones anteriores hay que crear el perfil del puerto con
+`master`/`slave-type` a mano. `teardown` borra los perfiles `br0`, `br-lan` y
+`br-lan-port` si existen: si creaste un puente con esos nombres por tu cuenta,
+no lo borres con VVM.
 
 ### `vvm tui` — centro de control multi-VM
 
@@ -417,5 +425,5 @@ vvm/
 ├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 482 tests, sin KVM
+tests/              # 492 tests, sin KVM
 ```

@@ -325,10 +325,26 @@ class SessionTab(Vertical):
         elif self.runtime.session.config.guest_ip:
             parts.append(f"ip={self.runtime.session.config.guest_ip}")
         else:
-            parts.append(
-                "sin ip=: ip link set eth0 up; "
-                "ip addr add 10.9.9.10/24 dev eth0"
+            kinds = {
+                attachment.kind
+                for attachment in self.runtime.session.config.nets
+            }
+            has_dhcp = "nat" in kinds or any(
+                attachment.kind == "bridge"
+                and attachment.bridge_class != "hostonly"
+                for attachment in self.runtime.session.config.nets
             )
+            if has_dhcp:
+                parts.append(
+                    "sin ip=: el guest pide DHCP (ip=dhcp o ip addr add …)"
+                )
+            elif "lab" in kinds or "bridge" in kinds:
+                parts.append(
+                    "sin ip=: ip link set eth0 up; "
+                    "ip addr add 10.9.9.10/24 dev eth0"
+                )
+            else:
+                parts.append("sin red")
         return " · ".join(parts)
 
     def refresh_view(self, snapshot: audit.Snapshot | None) -> None:

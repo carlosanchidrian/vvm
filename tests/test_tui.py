@@ -987,6 +987,9 @@ def test_el_formulario_guarda_red_y_publicar(
                 "lab:red1, nat"
             )
             app.screen.query_one("#profile-publish", Input).value = "8080:80"
+            app.screen.query_one("#profile-guest-ip", Input).value = (
+                "10.9.9.10/24"
+            )
             await pilot.click("#save")
             await pilot.pause()
 
@@ -999,6 +1002,7 @@ def test_el_formulario_guarda_red_y_publicar(
     profile = loaded.get("red")
     assert profile.net == ("lab:red1", "nat")
     assert profile.publish == ("8080:80",)
+    assert profile.guest_ip == "10.9.9.10/24"
     text = target.read_text(encoding="utf-8")
     assert 'net = ["lab:red1", "nat"]' in text
     assert 'publish = ["8080:80"]' in text
@@ -1080,6 +1084,45 @@ guest_ip = "10.9.9.10/24"
                 await _wait_sessions(pilot, app, 1)
                 assert "red: lab:red1 + nat" in app.export_text()
                 assert "ip=10.9.9.10/24" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_la_pestana_sin_guest_ip_sugiere_dhcp_en_nat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.nat]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["nat"]
+""",
+        encoding="utf-8",
+    )
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "el guest pide DHCP" in app.export_text()
                 await _close_active_and_wait(pilot, app)
                 await _quit_profiles(pilot, app)
 
