@@ -897,10 +897,55 @@ def test_el_boton_de_cierre_total_esta_anclado_a_la_derecha():
     assert "#topbar #home {" in css
     home = css.split("#topbar #home {", 1)[1].split("}", 1)[0]
     assert "dock: left" in home
-    assert "#3b82f6" in home
+    assert "#3b82f6" not in home
+    assert "$foreground" in home
+    assert "width: 5" in home
     assert "$error-darken-1" in block
     strip = css.split("#tabstrip {", 1)[1].split("}", 1)[0]
     assert "margin-top: 1" in strip
+    assert "HeaderIcon {" in css
+    icon = css.split("HeaderIcon {", 1)[1].split("}", 1)[0]
+    assert "display: none" in icon
+
+
+def test_el_boton_de_inicio_no_se_confunde_con_la_barra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """El glifo era azul sobre azul (1,23:1) y de 3 celdas: se mide, no se mira."""
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                bar = app.main_screen.query_one("#topbar")
+                home = app.main_screen.query_one("#home", Button)
+                assert home.size.width == 5
+                assert home.styles.background != bar.styles.background
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_el_header_de_perfiles_no_pinta_el_icono_muerto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            icon = app.screen.query_one("HeaderIcon")
+            assert icon.disabled is True
+            assert icon.display is False
+
+    asyncio.run(run())
 
 
 def test_tui_sin_tty_sale_2(

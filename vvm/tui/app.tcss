@@ -8,6 +8,12 @@ Header {
     color: $text;
 }
 
+/* La paleta de comandos está apagada: el icono del Header (⭘) solo la abre y
+   Textual lo deja deshabilitado pero visible. Es un botón muerto: fuera. */
+HeaderIcon {
+    display: none;
+}
+
 Footer {
     background: $panel;
 }
@@ -164,7 +170,20 @@ Footer {
 
 #topbar #home {
     dock: left;
-    color: #3b82f6;
+    width: 5;
+    min-width: 5;
+    background: $foreground;
+    color: $primary-darken-3;
+}
+
+#topbar #home:hover {
+    background: $primary-lighten-2;
+    color: $primary-darken-3;
+}
+
+#topbar #home:focus {
+    background: $foreground;
+    color: $primary-darken-3;
 }
 
 #topbar #close-all {
