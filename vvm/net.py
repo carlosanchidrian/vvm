@@ -13,7 +13,6 @@ Invariantes:
 
 from __future__ import annotations
 
-import errno
 import ipaddress
 import os
 import re
@@ -250,7 +249,7 @@ def parse_attachments(
         segments.add(attachment.segment)
 
     result: list[NetAttachment] = []
-    for index, attachment in enumerate(attachments):
+    for attachment in attachments:
         if attachment.kind == "nat":
             attachment = replace(
                 attachment,
