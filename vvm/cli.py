@@ -215,6 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="imprime los comandos y no toca nada",
     )
+    net_teardown.add_argument(
+        "--interface",
+        default="enp8s0",
+        metavar="IF",
+        help="interfaz de cable para devolver el autoconnect (enp8s0)",
+    )
     return parser
 
 
@@ -856,7 +862,9 @@ def cmd_net(args: argparse.Namespace) -> int:
 
     if args.net_command == "teardown":
         try:
-            lines = net_host.teardown(dry_run=args.dry_run)
+            lines = net_host.teardown(
+                dry_run=args.dry_run, interface=args.interface
+            )
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2

@@ -282,8 +282,9 @@ def test_net_setup_y_teardown_imprimen_las_lineas(
         assert interface == "enp8s0"
         return ["nmcli con up br0"]
 
-    def fake_teardown(*, dry_run: bool):
+    def fake_teardown(*, dry_run: bool, interface: str):
         calls.append(("teardown", dry_run))
+        assert interface == "enp8s0"
         return ["nmcli con delete br0"]
 
     monkeypatch.setattr(net_host, "setup", fake_setup)

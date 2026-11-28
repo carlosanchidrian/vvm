@@ -235,7 +235,7 @@ perfiles para que dos VMs del mismo perfil no colisionen. `--dry-run` usa
 ```bash
 python3 -m vvm net status [--json]
 sudo python3 -m vvm net setup [--interface enp8s0] [--dry-run]
-sudo python3 -m vvm net teardown [--dry-run]
+sudo python3 -m vvm net teardown [--interface enp8s0] [--dry-run]
 ```
 
 `status` solo lee: clasifica `br-lan` y `br0` (`lan`, `hostonly`, `down`,
