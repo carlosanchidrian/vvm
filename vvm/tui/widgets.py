@@ -234,7 +234,11 @@ class ConsoleView(Static):
             x = 0
             for span in row:
                 style = span_style(span)
-                if y == cursor_y and x <= cursor_x < x + len(span.text):
+                if (
+                    snapshot.cursor_visible
+                    and y == cursor_y
+                    and x <= cursor_x < x + len(span.text)
+                ):
                     offset = cursor_x - x
                     before = span.text[:offset]
                     cursor = span.text[offset : offset + 1]
@@ -255,6 +259,12 @@ class ConsoleView(Static):
         return self._render_rows()
 
     def refresh_view(self) -> None:
+        if getattr(self.console, "paged", False):
+            self.border_title = "HISTORIAL — rueda abajo para volver"
+        elif self.capture:
+            self.border_title = "CAPTURA — Ctrl-G menú"
+        else:
+            self.border_title = "Consola serie"
         self.refresh()
 
     def send(self, data: bytes) -> bool:
@@ -281,6 +291,16 @@ class ConsoleView(Static):
             self.send(text.encode("utf-8"))
         event.stop()
         event.prevent_default()
+
+    def on_mouse_scroll_up(self, event) -> None:
+        self.console.page_up()
+        self.refresh_view()
+        event.stop()
+
+    def on_mouse_scroll_down(self, event) -> None:
+        self.console.page_down()
+        self.refresh_view()
+        event.stop()
 
 
 class SessionTab(Vertical):
@@ -427,7 +447,7 @@ class SessionTab(Vertical):
                 hint.display = False
             else:
                 hint.display = True
-                hint.update("enter: consola · Ctrl-G: menú")
+                hint.update("enter: consola · rueda: historial · Ctrl-G: menú")
         except NoMatches:
             return
         if self._report_view is not None and self.runtime.report is not None:

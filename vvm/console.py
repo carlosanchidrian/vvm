@@ -23,6 +23,9 @@ RETRY_SECONDS = 0.1
 # Tiempo máximo de espera del hilo al cerrar.
 STOP_JOIN_SECONDS = 2.0
 
+# Líneas de historial que se guardan en RAM (nunca en disco).
+HISTORY_LINES = 2000
+
 
 @dataclass(frozen=True)
 class Span:
@@ -45,6 +48,7 @@ class ConsoleSnapshot:
 
     rows: tuple[tuple[Span, ...], ...]
     cursor: tuple[int, int]
+    cursor_visible: bool = True
 
 
 _KEY_BYTES: dict[str, bytes] = {
@@ -176,7 +180,9 @@ class SerialConsole:
         self.path = Path(path)
         self.cols = cols
         self.rows = rows
-        self._screen = pyte.Screen(cols, rows)
+        self._screen = pyte.HistoryScreen(
+            cols, rows, history=HISTORY_LINES
+        )
         self._stream = pyte.Stream(self._screen)
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -202,6 +208,22 @@ class SerialConsole:
     def bytes_received(self) -> int:
         with self._lock:
             return self._bytes_received
+
+    @property
+    def paged(self) -> bool:
+        """True si la pantalla está mostrando historial, no el fondo."""
+        with self._lock:
+            return self._screen.history.position < self._screen.history.size
+
+    def page_up(self) -> None:
+        """Sube una página por el historial (no manda nada al guest)."""
+        with self._lock:
+            self._screen.prev_page()
+
+    def page_down(self) -> None:
+        """Baja una página hacia el fondo del historial."""
+        with self._lock:
+            self._screen.next_page()
 
     # -- lectura ----------------------------------------------------------
 
@@ -288,6 +310,7 @@ class SerialConsole:
             return ConsoleSnapshot(
                 rows=tuple(rows),
                 cursor=(self._screen.cursor.x, self._screen.cursor.y),
+                cursor_visible=not self._screen.cursor.hidden,
             )
 
     # -- escritura --------------------------------------------------------

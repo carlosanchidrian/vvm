@@ -302,7 +302,10 @@ portapapeles; el atajo de pegado de tu terminal (`Ctrl+Shift+V` en GNOME/Konsole
 pega en el guest. La copia usa `wl-copy`, `xclip` o `xsel` si están instalados;
 si no, OSC 52, que algunos terminales ignoran. Si no aparece, selecciona con
 `Shift` y usa el copiar del terminal; el informe se guarda con `g` en el
-`ReportScreen`. `Ctrl-G` es la única salida: abre el menú de la VM activa.
+`ReportScreen`. La consola guarda **2000 líneas en RAM** con `pyte.HistoryScreen`:
+la rueda del ratón sube por el historial y el borde pasa a `HISTORIAL — rueda
+abajo para volver`; con la rueda abajo (o cuando llega output nuevo) vuelve al
+fondo. Nada de eso toca el disco. `Ctrl-G` es la única salida: abre el menú de la VM activa.
 
 | Tecla | Dónde | Acción |
 |---|---|---|
@@ -318,6 +321,7 @@ si no, OSC 52, que algunos terminales ignoran. Si no aparece, selecciona con
 | pegar | captura | atajo de pegado del terminal (`Ctrl+Shift+V` en GNOME/Konsole) |
 | `Ctrl-Q` | siempre | **todas** con wipe, con confirmación, y salir |
 | `enter` | panel | entrar en la consola (captura) |
+| rueda | consola | subir/bajar por las 2000 líneas de historial (en RAM) |
 
 La barra superior tiene dos iconos: `●` a la izquierda (tooltip «Menú de VMs»)
 abre la lista de perfiles sin parar ninguna VM, y `✕` a la derecha (tooltip
@@ -436,5 +440,5 @@ vvm/
 ├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 500 tests, sin KVM
+tests/              # 502 tests, sin KVM
 ```

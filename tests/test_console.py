@@ -195,6 +195,30 @@ def test_key_to_bytes_cubre_la_tabla_y_utf8():
     assert key_to_bytes("f1") == b"\x1bOP"
     assert key_to_bytes("f12") == b"\x1b[24~"
     assert key_to_bytes("ctrl+c") == b"\x03"
+
+def test_page_up_muestra_historial_y_page_down_vuelve(tmp_path):
+    console = SerialConsole(tmp_path / "serie.sock", cols=20, rows=3)
+    try:
+        for number in range(10):
+            console.feed(f"linea {number}\r\n".encode())
+        live = _text(console)
+        assert "linea 9" in live
+        assert "linea 5" not in live
+
+        console.page_up()
+        older = _text(console)
+        assert "linea 6" in older
+        assert "linea 9" not in older
+        assert console.paged is True
+        assert console.snapshot().cursor_visible is False
+
+        console.page_down()
+        assert "linea 9" in _text(console)
+        assert console.paged is False
+        assert console.snapshot().cursor_visible is True
+    finally:
+        console.stop()
+
     assert key_to_bytes("ctrl+a") == b"\x01"
     assert key_to_bytes("ctrl+space") == b"\x00"
     assert key_to_bytes("a") == b"a"

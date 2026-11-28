@@ -1587,6 +1587,27 @@ def test_sin_paleta_de_comandos():
     """La paleta de Textual solo ofrece tema/salir/teclas/captura: no va en VVM."""
     assert VvmApp.ENABLE_COMMAND_PALETTE is False
 
+def test_la_rueda_de_la_consola_pagina_el_historial():
+    class FakeConsole:
+        def __init__(self):
+            self.calls = []
+
+        def page_up(self):
+            self.calls.append("up")
+
+        def page_down(self):
+            self.calls.append("down")
+
+    console = FakeConsole()
+    view = ConsoleView(console)  # type: ignore[arg-type]
+    view.refresh_view = lambda: None
+
+    view.on_mouse_scroll_up(SimpleNamespace(stop=lambda: None))
+    view.on_mouse_scroll_down(SimpleNamespace(stop=lambda: None))
+
+    assert console.calls == ["up", "down"]
+
+
 
 def test_console_view_pega_en_el_guest_solo_en_captura():
     class FakeConsole:
