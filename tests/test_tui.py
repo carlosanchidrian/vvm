@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,11 @@ from vvm.tui.screens import (
     ReportScreen,
     VmMenuScreen,
 )
-from vvm.tui.widgets import ConsoleView, SessionPanel  # noqa: E402
+from vvm.tui.widgets import (  # noqa: E402
+    ConsoleView,
+    SessionPanel,
+    copy_selected_text,
+)
 
 SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
 ROOT = Path(__file__).resolve().parents[1]
@@ -1576,3 +1581,52 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
 def test_sin_paleta_de_comandos():
     """La paleta de Textual solo ofrece tema/salir/teclas/captura: no va en VVM."""
     assert VvmApp.ENABLE_COMMAND_PALETTE is False
+
+
+def test_console_view_pega_en_el_guest_solo_en_captura():
+    class FakeConsole:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, data):
+            self.sent.append(data)
+            return True
+
+    console = FakeConsole()
+    view = ConsoleView(console)  # type: ignore[arg-type]
+    view.refresh_view = lambda: None
+    event = SimpleNamespace(
+        text="echo hola\n", stop=lambda: None, prevent_default=lambda: None
+    )
+
+    view.on_paste(event)
+    assert console.sent == []
+
+    view.capture = True
+    view.on_paste(event)
+    assert console.sent == [b"echo hola\r"]
+
+
+def test_copy_selected_text_copia_la_seleccion():
+    class FakeScreen:
+        def __init__(self, text):
+            self.text = text
+
+        def get_selected_text(self):
+            return self.text
+
+    class FakeApp:
+        def __init__(self, text):
+            self.screen = FakeScreen(text)
+            self.copied = []
+
+        def copy_to_clipboard(self, text):
+            self.copied.append(text)
+
+    app = FakeApp("hola")
+    assert copy_selected_text(app) is True
+    assert app.copied == ["hola"]
+
+    vacia = FakeApp(None)
+    assert copy_selected_text(vacia) is False
+    assert vacia.copied == []

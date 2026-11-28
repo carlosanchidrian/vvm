@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from rich.text import Text
 from textual.containers import Vertical
@@ -22,6 +23,16 @@ _STATE_SYMBOL = {"viva": "●", "cerrando": "◐", "terminada": "○", "arrancan
 
 def _format_kb(value: int) -> str:
     return f"{value} kB"
+
+
+def copy_selected_text(app: Any) -> bool:
+    """Copia al portapapeles la selección de la pantalla, si hay."""
+    screen = getattr(app, "screen", None)
+    selected = screen.get_selected_text() if screen is not None else None
+    if not selected:
+        return False
+    app.copy_to_clipboard(selected)
+    return True
 
 
 class CheckTable(DataTable):
@@ -244,6 +255,16 @@ class ConsoleView(Static):
         data = key_to_bytes(event.key, getattr(event, "character", None))
         if data:
             self.send(data)
+        event.stop()
+        event.prevent_default()
+
+    def on_paste(self, event) -> None:
+        """Pega en el guest solo con la consola en captura."""
+        if not self.capture:
+            return
+        text = event.text.replace("\r\n", "\r").replace("\n", "\r")
+        if text:
+            self.send(text.encode("utf-8"))
         event.stop()
         event.prevent_default()
 

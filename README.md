@@ -293,7 +293,10 @@ Pantallas y teclas:
 Consola serie: QEMU escucha en un socket Unix dentro del runtime de la sesión y
 la TUI lo conecta a una pantalla VT100 con pyte. `enter` con el panel enfocado
 activa la captura: las teclas van al guest (incluidas `q`, `s` y `Ctrl-C`) y el
-borde se pone verde. `Ctrl-G` es la única salida: abre el menú de la VM activa.
+borde se pone verde. Con una selección hecha con el ratón (sin `Shift`), `Ctrl-C` la copia al
+portapapeles; el atajo de pegado de tu terminal (`Ctrl+Shift+V` en GNOME/Konsole)
+pega en el guest. La copia usa OSC 52: si tu terminal no lo soporta, selecciona
+con `Shift` y usa el copiar del terminal. `Ctrl-G` es la única salida: abre el menú de la VM activa.
 
 | Tecla | Dónde | Acción |
 |---|---|---|
@@ -305,6 +308,8 @@ borde se pone verde. `Ctrl-G` es la única salida: abre el menú de la VM activa
 | `←` / `→` | menú | pestaña anterior / siguiente |
 | `q` | sin captura / menú | cerrar **solo** la VM activa |
 | `c` | menú | enviar `Ctrl-C` al guest |
+| `Ctrl-C` | captura | copiar la selección; sin selección, `Ctrl-C` al guest |
+| pegar | captura | atajo de pegado del terminal (`Ctrl+Shift+V` en GNOME/Konsole) |
 | `Ctrl-Q` | siempre | **todas** con wipe, con confirmación, y salir |
 | `enter` | panel | entrar en la consola (captura) |
 
@@ -425,5 +430,5 @@ vvm/
 ├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 494 tests, sin KVM
+tests/              # 496 tests, sin KVM
 ```

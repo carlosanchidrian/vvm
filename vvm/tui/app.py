@@ -45,7 +45,7 @@ from .screens import (
     ReportScreen,
     VmMenuScreen,
 )
-from .widgets import ConsoleView, SessionRuntime
+from .widgets import ConsoleView, SessionRuntime, copy_selected_text
 
 # Ruta simbólica del pre-chequeo: P7/P9 solo miran la forma de la línea.
 _PRECHECK_SOCKET = "<socket>"
@@ -69,7 +69,7 @@ class VvmApp(App):
         Binding(
             "ctrl+c",
             "guest_ctrl_c",
-            "Ctrl-C al guest",
+            "Ctrl-C: copiar o al guest",
             priority=True,
             show=False,
         ),
@@ -544,8 +544,17 @@ class VvmApp(App):
             runtime.console.send(b"\x03")
 
     def action_guest_ctrl_c(self) -> None:
-        """Ctrl-C prioritario: con captura va al guest; sin captura no hace nada."""
+        """Ctrl-C: copia la selección si la hay; si no, va al guest."""
         if self.main_screen is None or self.screen is not self.main_screen:
+            return
+        try:
+            if copy_selected_text(self):
+                self.notify("Selección copiada")
+                return
+        except Exception:  # pragma: no cover - portapapeles real
+            self.notify(
+                "El portapapeles no está disponible", severity="warning"
+            )
             return
         runtime_id = self.main_screen.active_runtime_id()
         if runtime_id is None:

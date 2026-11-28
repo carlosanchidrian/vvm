@@ -957,7 +957,7 @@ class VmMenuScreen(ModalScreen[None]):
             yield Static(
                 "n nueva VM   s parar   w wipe   r informe\n"
                 "←/→ cambiar pestaña   q cerrar esta VM   c Ctrl-C\n"
-                "esc volver",
+                "Ctrl-C copia   pega con el atajo del terminal   esc volver",
                 id="vm-menu-options",
             )
         yield Footer()
