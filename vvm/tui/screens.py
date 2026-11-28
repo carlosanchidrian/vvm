@@ -85,7 +85,7 @@ class ProfilesScreen(Screen):
         ("d", "delete", "Eliminar"),
         ("a", "last_report", "Último informe"),
         ("escape", "quit", "Volver/Salir"),
-        ("q", "quit", "Salir"),
+        Binding("q", "quit", "Salir", show=False),
     ]
 
     def __init__(
