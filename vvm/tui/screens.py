@@ -358,7 +358,9 @@ class ProfileFormScreen(Screen):
             net=net_values,
             publish=publish_values,
             no_uplink=(
-                self.editing.no_uplink if self.editing is not None else False
+                self.editing.no_uplink
+                if self.editing is not None and "nat" in net_values
+                else False
             ),
             nic_model=(
                 self.editing.nic_model

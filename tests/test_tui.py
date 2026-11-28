@@ -1056,6 +1056,7 @@ initrd = "{initrd}"
 mem_mb = 256
 disk_mb = 0
 net = ["lab:red1", "nat"]
+guest_ip = "10.9.9.10/24"
 """,
         encoding="utf-8",
     )
@@ -1078,6 +1079,7 @@ net = ["lab:red1", "nat"]
                 await _start_first(pilot)
                 await _wait_sessions(pilot, app, 1)
                 assert "red: lab:red1 + nat" in app.export_text()
+                assert "ip=10.9.9.10/24" in app.export_text()
                 await _close_active_and_wait(pilot, app)
                 await _quit_profiles(pilot, app)
 

@@ -322,6 +322,13 @@ class SessionTab(Vertical):
         parts = [console_state]
         if self.runtime.session.config.image:
             parts.append("ventana GTK")
+        elif self.runtime.session.config.guest_ip:
+            parts.append(f"ip={self.runtime.session.config.guest_ip}")
+        else:
+            parts.append(
+                "sin ip=: ip link set eth0 up; "
+                "ip addr add 10.9.9.10/24 dev eth0"
+            )
         return " · ".join(parts)
 
     def refresh_view(self, snapshot: audit.Snapshot | None) -> None:
