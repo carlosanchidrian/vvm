@@ -289,7 +289,8 @@ Pantallas y teclas:
   sesión; debajo, el panel de I/O y memoria, la consola
   serie interactiva y el aviso de ventana GTK, wipe y consola. La etiqueta pasa
   por `●` viva, `◐` cerrando y `○` terminada. Al terminar una VM la pestaña no
-  se cierra: sustituye la consola por su informe.
+  se cierra: sustituye la consola por su informe en un panel con scroll (rueda
+  o `PageDown`).
 - **Informe**: el texto de `build_report()` tal cual, con desplazamiento;
   `g` guardar, `y` copiar y `esc` volver.
 
@@ -298,8 +299,10 @@ la TUI lo conecta a una pantalla VT100 con pyte. `enter` con el panel enfocado
 activa la captura: las teclas van al guest (incluidas `q`, `s` y `Ctrl-C`) y el
 borde se pone verde. Con una selección hecha con el ratón (sin `Shift`), `Ctrl-C` la copia al
 portapapeles; el atajo de pegado de tu terminal (`Ctrl+Shift+V` en GNOME/Konsole)
-pega en el guest. La copia usa OSC 52: si tu terminal no lo soporta, selecciona
-con `Shift` y usa el copiar del terminal. `Ctrl-G` es la única salida: abre el menú de la VM activa.
+pega en el guest. La copia usa `wl-copy`, `xclip` o `xsel` si están instalados;
+si no, OSC 52, que algunos terminales ignoran. Si no aparece, selecciona con
+`Shift` y usa el copiar del terminal; el informe se guarda con `g` en el
+`ReportScreen`. `Ctrl-G` es la única salida: abre el menú de la VM activa.
 
 | Tecla | Dónde | Acción |
 |---|---|---|

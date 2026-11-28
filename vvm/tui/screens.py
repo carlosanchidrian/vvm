@@ -33,6 +33,7 @@ from .widgets import (
     SessionPanel,
     SessionRuntime,
     SessionTab,
+    copy_text,
 )
 
 
@@ -1083,12 +1084,7 @@ class ReportScreen(Screen):
         self.app.notify(f"Informe guardado en {path}")
 
     def action_copy(self) -> None:
-        try:
-            self.app.copy_to_clipboard(self.report)
-        except Exception:  # pragma: no cover - depende del portapapeles real
-            self.app.notify("El portapapeles no está disponible", severity="warning")
-            return
-        self.app.notify("Informe copiado al portapapeles")
+        self.notify(copy_text(self.app, self.report))
 
     def action_back(self) -> None:
         self.app.show_profiles()

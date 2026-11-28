@@ -547,14 +547,9 @@ class VvmApp(App):
         """Ctrl-C: copia la selección si la hay; si no, va al guest."""
         if self.main_screen is None or self.screen is not self.main_screen:
             return
-        try:
-            if copy_selected_text(self):
-                self.notify("Selección copiada")
-                return
-        except Exception:  # pragma: no cover - portapapeles real
-            self.notify(
-                "El portapapeles no está disponible", severity="warning"
-            )
+        message = copy_selected_text(self)
+        if message is not None:
+            self.notify(message)
             return
         runtime_id = self.main_screen.active_runtime_id()
         if runtime_id is None:

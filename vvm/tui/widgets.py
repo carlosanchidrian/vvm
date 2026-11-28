@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from rich.text import Text
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import DataTable, Static
 
-from vvm import audit, net, profiles
+from vvm import audit, clipboard, net, profiles
 from vvm.console import ConsoleSnapshot, SerialConsole, key_to_bytes, span_style
 from vvm.host_check import CheckResult
 from vvm.session import IOStats, Session
@@ -25,14 +25,28 @@ def _format_kb(value: int) -> str:
     return f"{value} kB"
 
 
-def copy_selected_text(app: Any) -> bool:
-    """Copia al portapapeles la selección de la pantalla, si hay."""
+def copy_text(app: Any, text: str) -> str:
+    """Copia `text` y devuelve el mensaje honesto de lo que ha pasado."""
+    backend = clipboard.copy(text)
+    if backend is not None:
+        return f"Copiado al portapapeles ({backend})"
+    try:
+        app.copy_to_clipboard(text)
+    except Exception:  # pragma: no cover - portapapeles real
+        return "No se pudo copiar: el portapapeles no está disponible"
+    return (
+        "Enviado al portapapeles del terminal (OSC 52); "
+        "si no aparece, selecciona con Shift y copia"
+    )
+
+
+def copy_selected_text(app: Any) -> str | None:
+    """Copia la selección de la pantalla; devuelve el mensaje o None."""
     screen = getattr(app, "screen", None)
     selected = screen.get_selected_text() if screen is not None else None
     if not selected:
-        return False
-    app.copy_to_clipboard(selected)
-    return True
+        return None
+    return copy_text(app, selected)
 
 
 class CheckTable(DataTable):
@@ -276,6 +290,7 @@ class SessionTab(Vertical):
         super().__init__(id=f"session-tab-{runtime.id}")
         self.runtime = runtime
         self._report_view: ReportView | None = None
+        self._report_scroll: VerticalScroll | None = None
 
     def compose(self):
         suffix = self.runtime.id
@@ -285,10 +300,14 @@ class SessionTab(Vertical):
         yield ConsoleView(
             self.runtime.console, id=f"console-{suffix}"
         )
-        yield ReportView("", id=f"report-view-{suffix}")
+        with VerticalScroll(classes="session-report"):
+            yield ReportView("", id=f"report-view-{suffix}")
         yield Static("", id=f"console-hint-{suffix}", classes="console-hint")
 
     def on_mount(self) -> None:
+        scroll = self.query_one(".session-report", VerticalScroll)
+        scroll.display = False
+        self._report_scroll = scroll
         self._report_view = self.query_one(ReportView)
         self._report_view.display = False
         self.query_one(SessionPanel).focus()
@@ -414,6 +433,9 @@ class SessionTab(Vertical):
         if self._report_view is not None and self.runtime.report is not None:
             self._report_view.update(self.runtime.report)
             self._report_view.display = True
+            if self._report_scroll is not None:
+                self._report_scroll.display = True
+                self._report_scroll.focus()
             self._console_view().display = False
 
     def _other_sessions(self) -> int:
@@ -459,8 +481,16 @@ class SessionTab(Vertical):
         try:
             if self._report_view is None:
                 self._report_view = self.query_one(ReportView)
+            scroll = self._report_scroll
+            if scroll is None:
+                scroll = self.query_one(
+                    ".session-report", VerticalScroll
+                )
+                self._report_scroll = scroll
             self._report_view.update(report)
             self._report_view.display = True
+            scroll.display = True
+            scroll.focus()
             self._console_view().display = False
             self.query_one(f"#session-header-{self.runtime.id}", Static).update(
                 self._header()

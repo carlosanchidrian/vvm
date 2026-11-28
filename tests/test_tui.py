@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("textual")
 pytest.importorskip("pyte")
 
+from textual.containers import VerticalScroll  # noqa: E402
 from textual.widgets import Button, DataTable, Input, Select, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
@@ -401,6 +402,10 @@ def test_qemu_true_termina_y_muestra_el_informe_sin_cerrar_la_app(
             tab = app.main_screen.tab_for(runtime_id)
             assert tab is not None
             assert tab.symbol == "○"
+            await pilot.pause()
+            scroll = tab.query_one(".session-report", VerticalScroll)
+            assert scroll.display is True
+            assert scroll.max_scroll_y > 0
             assert "Informe de sesión VVM" in app.export_text()
             await _close_active_and_wait(pilot, app)
             assert isinstance(app.screen, ProfilesScreen)
@@ -1607,7 +1612,7 @@ def test_console_view_pega_en_el_guest_solo_en_captura():
     assert console.sent == [b"echo hola\r"]
 
 
-def test_copy_selected_text_copia_la_seleccion():
+def test_copy_selected_text_copia_la_seleccion(monkeypatch):
     class FakeScreen:
         def __init__(self, text):
             self.text = text
@@ -1623,10 +1628,18 @@ def test_copy_selected_text_copia_la_seleccion():
         def copy_to_clipboard(self, text):
             self.copied.append(text)
 
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
     app = FakeApp("hola")
-    assert copy_selected_text(app) is True
+    message = copy_selected_text(app)
+    assert message is not None and "OSC 52" in message
     assert app.copied == ["hola"]
 
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: "wl-copy")
+    con_backend = FakeApp("hola")
+    message = copy_selected_text(con_backend)
+    assert message is not None and "wl-copy" in message
+    assert con_backend.copied == []
+
     vacia = FakeApp(None)
-    assert copy_selected_text(vacia) is False
+    assert copy_selected_text(vacia) is None
     assert vacia.copied == []
