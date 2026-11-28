@@ -20,7 +20,15 @@ from textual.binding import Binding
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Static, Tab
 
-from vvm import audit, host_check, images, profiles, supervisor, vm
+from vvm import (
+    audit,
+    host_check,
+    images,
+    net_host,
+    profiles,
+    supervisor,
+    vm,
+)
 from vvm.console import SerialConsole
 from vvm.host_check import CheckResult
 from vvm.session import Session
@@ -150,8 +158,23 @@ class VvmApp(App):
 
     def session_config(self, profile: profiles.Profile) -> vm.VmConfig:
         """Config del perfil con la consola serie en un socket de la sesión."""
+        config = profile.to_config()
+        if config.nets:
+            resolved = []
+            for attachment in config.nets:
+                if attachment.kind == "bridge":
+                    status = net_host.resolve_bridge(attachment.bridge)
+                    net_host.check_bridge_helper(status.name)
+                    attachment = replace(
+                        attachment,
+                        bridge=status.name,
+                        bridge_class=status.kind,
+                        bridge_port=status.port,
+                    )
+                resolved.append(attachment)
+            config = replace(config, nets=tuple(resolved))
         return replace(
-            profile.to_config(),
+            config,
             serial_mode="socket",
             serial_log=None,
             serial_sock=_PRECHECK_SOCKET,
@@ -195,8 +218,8 @@ class VvmApp(App):
         forced: bool,
     ) -> None:
         # El id y su directorio se reservan de forma atómica antes de arrancar:
-        # la ruta del socket serie nace de ahí y `live.json` se escribe tras el
-        # `Popen`.
+        # la ruta del socket serie nace de ahí y `live.json` se escribe tras
+        # lanzar QEMU.
         try:
             session_id, _runtime_dir = supervisor.reserve_session(profile.name)
         except (OSError, RuntimeError) as exc:

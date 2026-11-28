@@ -959,6 +959,133 @@ def test_el_formulario_anade_un_perfil_a_un_toml_existente(
     assert loaded.get("live").image == str(iso)
 
 
+def test_el_formulario_guarda_red_y_publicar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _profiles_file(tmp_path)
+    kernel, initrd = _boot(tmp_path)
+    app = VvmApp(
+        profiles_path=target,
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+
+            app.screen.query_one("#profile-name", Input).value = "red"
+            app.screen.query_one("#profile-source", Select).value = "kernel"
+            app.screen.query_one("#profile-kernel", Input).value = str(kernel)
+            app.screen.query_one("#profile-initrd", Input).value = str(initrd)
+            app.screen.query_one("#profile-mem", Input).value = "256"
+            app.screen.query_one("#profile-disk", Input).value = "0"
+            app.screen.query_one("#profile-net", Input).value = (
+                "lab:red1, nat"
+            )
+            app.screen.query_one("#profile-publish", Input).value = "8080:80"
+            await pilot.click("#save")
+            await pilot.pause()
+
+            assert isinstance(app.screen, ProfilesScreen)
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+    loaded = profiles.load_profiles(target)
+    profile = loaded.get("red")
+    assert profile.net == ("lab:red1", "nat")
+    assert profile.publish == ("8080:80",)
+    text = target.read_text(encoding="utf-8")
+    assert 'net = ["lab:red1", "nat"]' in text
+    assert 'publish = ["8080:80"]' in text
+
+
+def test_editar_un_perfil_conserva_su_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _profiles_file(tmp_path)
+    text = target.read_text(encoding="utf-8")
+    text = text.replace(
+        'disk_mb = 8\n',
+        'disk_mb = 8\nnet = ["lab:red1", "nat"]\npublish = ["8080:80"]\n',
+    )
+    target.write_text(text, encoding="utf-8")
+    app = VvmApp(
+        profiles_path=target,
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            assert (
+                app.screen.query_one("#profile-net", Input).value
+                == "lab:red1, nat"
+            )
+            app.screen.query_one("#profile-mem", Input).value = "512"
+            await pilot.click("#save")
+            await pilot.pause()
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+    profile = profiles.load_profiles(target).get("min")
+    assert profile.mem_mb == 512
+    assert profile.net == ("lab:red1", "nat")
+    assert profile.publish == ("8080:80",)
+
+
+def test_la_pestana_muestra_la_red_de_la_sesion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    kernel, initrd = _boot(tmp_path)
+    target = tmp_path / "profiles.toml"
+    target.write_text(
+        f"""
+[profiles.red]
+kernel = "{kernel}"
+initrd = "{initrd}"
+mem_mb = 256
+disk_mb = 0
+net = ["lab:red1", "nat"]
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "vvm.session.net.ensure_hub",
+        lambda segment: tmp_path / f"{segment}.sock",
+    )
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=target,
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with app.run_test(size=(110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                assert "red: lab:red1 + nat" in app.export_text()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_el_formulario_rechaza_un_nombre_duplicado(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):
@@ -1020,6 +1147,14 @@ def test_invariante_sin_rutas_proc_en_la_tui():
             assert "/proc/" not in path.read_text(
                 encoding="utf-8", errors="replace"
             )
+
+
+def test_invariante_sin_subprocess_en_la_tui():
+    for path in (ROOT / "vvm" / "tui").rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert "subprocess" not in text
+            assert "Popen" not in text
 
 
 def test_editar_un_perfil_existente_conserva_el_resto(

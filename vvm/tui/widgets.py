@@ -298,11 +298,15 @@ class SessionTab(Vertical):
 
     def _header(self) -> str:
         session = self.runtime.session
+        network = " + ".join(
+            attachment.label for attachment in session.config.nets
+        )
         return (
             f"{self.runtime.id} · {self.runtime.label} · "
             f"{self.runtime.state} · {self._uptime():.1f} s · "
             f"{session.config.mem_mb} MB · PID "
-            f"{session.pid if session.started else 0}"
+            f"{session.pid if session.started else 0}\n"
+            f"red: {network or 'none'}"
         )
 
     def _meta(self) -> str:
