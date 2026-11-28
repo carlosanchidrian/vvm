@@ -425,5 +425,5 @@ vvm/
 ├── cli.py          # argparse: check | run | audit | ps | profiles | tui | net
 ├── tui/            # Textual opcional: app, pantallas, widgets y CSS
 └── __main__.py     # python3 -m vvm
-tests/              # 492 tests, sin KVM
+tests/              # 494 tests, sin KVM
 ```
