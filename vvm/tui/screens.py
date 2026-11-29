@@ -1068,7 +1068,7 @@ class ConfirmCloseVmScreen(ModalScreen[bool]):
             )
             yield Static(
                 "Se parará y se quitará su pestaña. El informe se genera antes "
-                "de cerrar y queda como último informe (a).",
+                "de cerrar y queda disponible como último informe.",
                 id="close-vm-text",
             )
             with Horizontal(id="close-vm-buttons"):

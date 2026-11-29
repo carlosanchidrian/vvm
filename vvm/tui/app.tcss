@@ -352,12 +352,17 @@ ConsoleView.capturing {
     margin: 4 8;
 }
 
+ConfirmCloseVmScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
 #close-vm-box {
     width: 72;
     height: auto;
     border: round $error;
+    background: $surface;
     padding: 2 3;
-    margin: 4 8;
 }
 
 #close-vm-title {
