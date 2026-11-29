@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from vvm.session import Session
 from .screens import (
     CloseAllScreen,
     DeleteProfileScreen,
+    LaunchingScreen,
     MainScreen,
     PickedProfile,
     PreCheckScreen,
@@ -241,6 +243,7 @@ class VvmApp(App):
             self.notify(f"No se pudo reservar la sesión: {exc}", severity="error")
             return
         runtime_config = replace(config, serial_sock=None)
+        cancel = threading.Event()
         current = self.session_factory(
             runtime_config,
             qemu=self.qemu,
@@ -250,21 +253,58 @@ class VvmApp(App):
             session_id=session_id,
             label=profile.name,
             install_signals=False,
-            should_stop=self.group.should_stop,
+            should_stop=lambda: self.group.should_stop() or cancel.is_set(),
         )
+        launch: LaunchingScreen | None = None
+        if config.image:
+            try:
+                size = images.validate_image(config.image)
+            except (OSError, ValueError):
+                size = 0
+            launch = LaunchingScreen(
+                profile.name, config.image, size, cancel.set
+            )
+            self.push_screen(launch)
+        # Copiar un ISO a RAM tarda segundos: fuera del bucle o la TUI se queda
+        # congelada sin pintar ni aceptar teclas.
+        self.run_worker(
+            self._start_runtime(current, profile, session_id, results, launch),
+            group="start",
+        )
+
+    async def _start_runtime(
+        self,
+        current: Session,
+        profile: profiles.Profile,
+        session_id: str,
+        results: Sequence[CheckResult],
+        launch: LaunchingScreen | None,
+    ) -> None:
+        progress: Callable[[int, int], None] | None = None
+        if launch is not None:
+
+            def progress(done: int, total: int) -> None:
+                try:
+                    self.call_from_thread(launch.update_progress, done, total)
+                except RuntimeError:  # pragma: no cover - app cerrándose
+                    pass
+
         try:
-            current.start()
+            await asyncio.to_thread(current.start, progress)
         except InterruptedError as exc:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(f"Arranque interrumpido: {exc}", severity="warning")
             return
         except (OSError, ValueError, RuntimeError) as exc:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(f"No se pudo arrancar: {exc}", severity="error")
             return
 
         if not current.started:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(
                 "Arranque interrumpido antes de lanzar QEMU",
                 severity="warning",
@@ -274,6 +314,7 @@ class VvmApp(App):
         serial_path = current.config.serial_sock
         if not serial_path:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(
                 "La sesión no tiene socket de consola serie", severity="error"
             )
@@ -282,6 +323,7 @@ class VvmApp(App):
             console = SerialConsole(serial_path)
         except (OSError, ValueError) as exc:
             current.finish(wipe=False)
+            await self._dismiss_launch(launch)
             self.notify(f"No se pudo abrir la consola serie: {exc}", severity="error")
             return
 
@@ -299,7 +341,12 @@ class VvmApp(App):
         )
         self.sessions[runtime.id] = runtime
         self.group.sessions.append(current)
+        await self._dismiss_launch(launch)
         self._mount_runtime(runtime)
+
+    async def _dismiss_launch(self, launch: LaunchingScreen | None) -> None:
+        if launch is not None and launch in self.screen_stack:
+            await self.pop_screen()
 
     def _mount_runtime(self, runtime: SessionRuntime) -> None:
         if self.main_screen is None:

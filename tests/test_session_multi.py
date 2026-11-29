@@ -145,7 +145,7 @@ def test_should_stop_aborta_la_copia_del_iso_sin_lanzar_qemu(
     flags = {"stop": False}
     calls: list[str] = []
 
-    def fake_copy(path: str, *, should_stop=None) -> int:
+    def fake_copy(path: str, *, should_stop=None, progress=None) -> int:
         assert path == str(iso)
         assert should_stop is not None
         flags["stop"] = True

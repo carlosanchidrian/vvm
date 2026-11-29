@@ -274,8 +274,15 @@ class Session:
                 file=sys.stderr,
             )
 
-    def start(self) -> None:
-        """Crea los medios y lanza QEMU. El pre-chequeo ya debe estar hecho."""
+    def start(
+        self,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> None:
+        """Crea los medios y lanza QEMU. El pre-chequeo ya debe estar hecho.
+
+        `progress` se reenvía a la copia del medio a RAM (copiados, total), para
+        que un front-end pueda pintar el avance sin bloquearse con la copia.
+        """
         if self._proc is not None or self.before is not None:
             raise RuntimeError("La sesión ya se ha iniciado")
         # Fuera del hilo principal esto lanza ValueError antes de crear nada.
@@ -300,6 +307,7 @@ class Session:
                 self._image_fd = images.create_image_fd(
                     self.config.image,
                     should_stop=self._should_stop,
+                    progress=progress,
                 )
         except BaseException:
             self._close_media()

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -931,6 +932,66 @@ class MainScreen(Screen):
             self.activate_runtime(button_id.removeprefix("tabbtn-"))
         elif button_id.startswith("tabclose-"):
             self.app.close_session(button_id.removeprefix("tabclose-"))
+
+
+class LaunchingScreen(ModalScreen[None]):
+    """Aviso de arranque con avance: copiar un ISO a RAM ya no congela la TUI."""
+
+    BINDINGS = [("escape", "cancel", "Cancelar")]
+
+    def __init__(
+        self,
+        label: str,
+        image: str,
+        size: int,
+        cancel: Callable[[], None],
+    ) -> None:
+        super().__init__()
+        self.label = label
+        self.image = Path(image).name
+        self.image_size = size
+        self.cancelled = False
+        self._cancel = cancel
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="launch-box"):
+            yield Static(f"Arrancando {self.label}", id="launch-title")
+            yield Static(self._message(0, self.image_size), id="launch-status")
+            yield Static(
+                "Copiando la imagen a la RAM del anfitrión · esc: cancelar",
+                id="launch-hint",
+            )
+
+    def _message(self, done: int, total: int) -> str:
+        if total <= 0:
+            return f"Copiando {self.image} a RAM…"
+        return (
+            f"Copiando {self.image} a RAM… "
+            f"{done / 1e9:.1f} de {total / 1e9:.1f} GB "
+            f"({done * 100 // total} %)"
+        )
+
+    def update_progress(self, done: int, total: int) -> None:
+        if self.cancelled:
+            return
+        try:
+            self.query_one("#launch-status", Static).update(
+                self._message(done, total)
+            )
+        except NoMatches:  # pragma: no cover - pantalla ya cerrada
+            return
+
+    def action_cancel(self) -> None:
+        if self.cancelled:
+            return
+        self.cancelled = True
+        self._cancel()
+        try:
+            self.query_one("#launch-status", Static).update(
+                "Cancelando la copia de la imagen…"
+            )
+        except NoMatches:  # pragma: no cover - pantalla ya cerrada
+            return
 
 
 class CloseAllScreen(ModalScreen[bool]):

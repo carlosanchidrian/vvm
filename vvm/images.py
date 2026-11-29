@@ -53,9 +53,12 @@ def validate_image(path: str) -> int:
 
 
 def create_image_fd(
-    path: str, *, should_stop: Callable[[], bool] | None = None
+    path: str,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> int:
-    """Copia la imagen a un `memfd` anónimo y devuelve su fd.
+    """Copia la imagen a un `memfd` anónimo y devuelve el fd.
 
     El medio se copia en bloques de 1 MiB; no se crea ninguna ruta ni entrada
     en `/dev/shm`. El llamador es responsable de cerrar el fd. Si la copia falla
@@ -64,13 +67,15 @@ def create_image_fd(
 
     `should_stop` se consulta antes de cada bloque de 1 MiB; si devuelve `True`
     se aborta con `InterruptedError` y el fd se cierra, para que una señal no
-    obligue a copiar gigabytes antes de atenderla.
+    obligue a copiar gigabytes antes de atenderla. `progress` recibe
+    `(copiados, total)` como mucho cien veces, para pintar el avance sin
+    inundar la interfaz.
     """
     size = validate_image(path)
     fd = os.memfd_create("vvm-iso", flags=0)
     try:
         os.ftruncate(fd, size)
-        _copy_into_memfd(path, fd, size, should_stop)
+        _copy_into_memfd(path, fd, size, should_stop, progress)
     except BaseException:
         # No solo OSError: también KeyboardInterrupt o MemoryError cierran el fd.
         os.close(fd)
@@ -83,10 +88,13 @@ def _copy_into_memfd(
     fd: int,
     size: int,
     should_stop: Callable[[], bool] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> None:
     """Copia `size` bytes de `path` a `fd` y falla si la copia queda corta."""
     offset = 0
     remaining = size
+    step = max(_BLOCK_SIZE, size // 100)
+    next_report = 0
     try:
         with open(path, "rb") as source:
             while remaining > 0:
@@ -101,6 +109,9 @@ def _copy_into_memfd(
                 _pwrite_all(fd, chunk, offset)
                 offset += len(chunk)
                 remaining -= len(chunk)
+                if progress is not None and offset >= next_report:
+                    progress(offset, size)
+                    next_report = offset + step
     except InterruptedError:
         # Es un OSError, pero no se reescribe: el mensaje ya dice que se abortó.
         raise
@@ -114,6 +125,8 @@ def _copy_into_memfd(
             f"La imagen se acortó durante la copia ({path}): "
             f"{offset} de {size} bytes copiados"
         )
+    if progress is not None:
+        progress(size, size)
 
 
 def _pwrite_all(fd: int, data: bytes, offset: int) -> None:

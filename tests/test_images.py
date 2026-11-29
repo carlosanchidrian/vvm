@@ -226,7 +226,11 @@ def test_create_image_fd_closes_the_fd_on_unexpected_error(tmp_path, monkeypatch
         return fd
 
     def interrupted(
-        path: str, fd: int, size: int, should_stop=None
+        path: str,
+        fd: int,
+        size: int,
+        should_stop=None,
+        progress=None,
     ) -> None:
         raise KeyboardInterrupt
 

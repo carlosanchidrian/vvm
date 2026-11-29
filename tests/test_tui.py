@@ -28,6 +28,7 @@ from vvm.tui.screens import (
     ProfilePickerScreen,  # noqa: E402
     CloseAllScreen,
     DeleteProfileScreen,
+    LaunchingScreen,
     MainScreen,
     PreCheckScreen,
     ProfileFormScreen,
@@ -538,6 +539,111 @@ def test_q_sin_captura_cierra_solo_la_vm_activa(
         asyncio.run(run())
     finally:
         _kill_marked_children(marker)
+
+
+def test_el_arranque_con_imagen_no_congela_la_tui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Copiar el ISO a RAM va en un hilo: la TUI sigue pintando y acepta esc."""
+    iso = tmp_path / "live.iso"
+    iso.write_bytes(b"\0" * 1024)
+    path = tmp_path / "profiles.toml"
+    path.write_text(
+        f'default = "live"\n\n[profiles.live]\nimage = "{iso}"\nmem_mb = 256\n',
+        encoding="utf-8",
+    )
+    ticks: list[int] = []
+
+    def slow_image_fd(path, *, should_stop=None, progress=None):
+        fd = os.memfd_create("fake-iso")
+        for step in range(1, 21):
+            if should_stop is not None and should_stop():
+                os.close(fd)
+                raise InterruptedError("copia abortada")
+            if progress is not None:
+                progress(step * 512, 10 * 1024)
+            time.sleep(0.05)
+        return fd
+
+    monkeypatch.setattr(
+        "vvm.session.images.create_image_fd", slow_image_fd
+    )
+    app = VvmApp(
+        profiles_path=path,
+        qemu=str(_fake_qemu(tmp_path, "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")),
+        refresh_interval=0.2,
+    )
+
+    async def run() -> None:
+        async with _running_app(app) as pilot:
+            app.set_interval(0.02, lambda: ticks.append(1))
+            await pilot.pause()
+            await pilot.press("enter")  # pre-chequeo
+            await pilot.pause()
+            await pilot.press("enter")  # arrancar: copia lenta en un hilo
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, LaunchingScreen)
+            ticks_al_arrancar = len(ticks)
+            await pilot.pause(0.2)
+            # La interfaz sigue viva y el avance se pinta mientras copia.
+            assert len(ticks) > ticks_al_arrancar
+            status = str(app.screen.query_one("#launch-status").render())
+            assert "Copiando" in status and "%" in status
+            await _wait_sessions(pilot, app, 1)
+            assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(run())
+
+
+def test_la_copia_del_iso_se_puede_cancelar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    iso = tmp_path / "live.iso"
+    iso.write_bytes(b"\0" * 1024)
+    path = tmp_path / "profiles.toml"
+    path.write_text(
+        f'default = "live"\n\n[profiles.live]\nimage = "{iso}"\nmem_mb = 256\n',
+        encoding="utf-8",
+    )
+    avisos: list[str] = []
+
+    def slow_image_fd(path, *, should_stop=None, progress=None):
+        fd = os.memfd_create("fake-iso")
+        for step in range(100):
+            if should_stop is not None and should_stop():
+                os.close(fd)
+                raise InterruptedError("copia abortada a propósito")
+            time.sleep(0.02)
+        return fd
+
+    monkeypatch.setattr(
+        "vvm.session.images.create_image_fd", slow_image_fd
+    )
+    app = VvmApp(
+        profiles_path=path,
+        qemu=str(_fake_qemu(tmp_path, "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")),
+        refresh_interval=0.2,
+    )
+    original = app.notify
+    app.notify = lambda message, **kwargs: avisos.append(str(message)) or original(message, **kwargs)  # type: ignore[method-assign]
+
+    async def run() -> None:
+        async with _running_app(app) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, LaunchingScreen)
+            await pilot.press("escape")
+            deadline = time.monotonic() + 8
+            while app.workers and time.monotonic() < deadline:
+                await pilot.pause(0.05)
+            assert not app.sessions
+            assert isinstance(app.screen, PreCheckScreen)
+            assert any("interrumpido" in aviso.lower() for aviso in avisos)
+
+    asyncio.run(run())
 
 
 def test_ctrl_g_alterna_la_captura_y_las_teclas_actuan_sobre_la_vm_activa(

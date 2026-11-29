@@ -361,6 +361,37 @@ ProfilePickerScreen {
     background: $background 35%;
 }
 
+LaunchingScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+#launch-box {
+    width: 72;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+#launch-title {
+    height: 1;
+    text-style: bold;
+}
+
+#launch-status {
+    height: auto;
+    min-height: 1;
+    padding-top: 1;
+    color: $text;
+}
+
+#launch-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+}
+
 #picker-box {
     width: 72;
     height: auto;
