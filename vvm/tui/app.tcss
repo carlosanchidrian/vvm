@@ -1,0 +1,464 @@
+Screen {
+    background: $surface;
+    color: $text;
+}
+
+Header {
+    background: $primary;
+    color: $text;
+}
+
+/* La paleta de comandos está apagada: el icono del Header (⭘) solo la abre y
+   Textual lo deja deshabilitado pero visible. Es un botón muerto: fuera. */
+HeaderIcon {
+    display: none;
+}
+
+Footer {
+    background: $panel;
+}
+
+#profiles-title,
+#precheck-title,
+#session-title,
+#report-title {
+    content-align: center middle;
+    text-style: bold;
+    height: 3;
+    padding: 1 2;
+}
+
+#profile-table,
+#check-table {
+    height: 1fr;
+    border: round $primary;
+    margin: 0 1;
+}
+
+#profiles-path,
+#precheck-verdict,
+#session-log,
+#report-path {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+#check-detail {
+    height: auto;
+    min-height: 3;
+    border: round $primary;
+    margin: 1 1 0 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#precheck-verdict {
+    text-style: bold;
+    padding: 1 2;
+}
+
+.session-panel {
+    height: auto;
+    min-height: 12;
+    border: round $primary;
+    padding: 1 2;
+    margin: 0 1;
+}
+
+#report-scroll {
+    height: 1fr;
+    border: round $primary;
+    margin: 0 1;
+}
+
+#report-view {
+    width: 100%;
+    padding: 1 2;
+}
+
+.session-report {
+    height: 1fr;
+    border: round $primary;
+    margin: 0 1;
+}
+
+.session-report ReportView {
+    width: 100%;
+    padding: 1 2;
+}
+
+#form-scroll {
+    height: 1fr;
+    border: round $primary;
+    margin: 0 1;
+    padding: 1 2;
+}
+
+#form-scroll Label {
+    margin-top: 1;
+}
+
+#form-scroll Input,
+#form-scroll Select {
+    width: 100%;
+}
+
+#form-buttons {
+    height: auto;
+    margin-top: 2;
+}
+
+#form-buttons Button {
+    margin-right: 2;
+}
+
+#form-error {
+    color: $error;
+    height: auto;
+    min-height: 1;
+    margin-top: 1;
+}
+
+#delete-box {
+    width: 70%;
+    height: auto;
+    border: round $error;
+    padding: 2 3;
+    margin: 4 10;
+}
+
+#delete-title {
+    text-style: bold;
+    height: auto;
+    padding-bottom: 1;
+}
+
+#delete-text,
+#delete-error {
+    height: auto;
+    min-height: 1;
+}
+
+#delete-error {
+    color: $error;
+}
+
+#delete-buttons {
+    height: auto;
+    margin-top: 2;
+}
+
+#topbar {
+    height: 1;
+    background: $primary;
+    color: $text;
+    padding: 0 1;
+}
+
+#topbar-title {
+    width: 1fr;
+    height: 1;
+    content-align: left middle;
+}
+
+#topbar Button {
+    width: 3;
+    min-width: 3;
+    height: 1;
+    min-height: 1;
+    border: none;
+    padding: 0;
+    margin: 0 1 0 0;
+    background: $primary;
+    color: $text;
+    content-align: center middle;
+    text-style: bold;
+}
+
+#topbar #home {
+    dock: left;
+    width: 5;
+    min-width: 5;
+    background: $foreground;
+    color: $primary-darken-3;
+}
+
+#topbar #home:hover {
+    background: $primary-lighten-2;
+    color: $primary-darken-3;
+}
+
+#topbar #home:focus {
+    background: $foreground;
+    color: $primary-darken-3;
+}
+
+#topbar #close-all {
+    dock: right;
+    width: 5;
+    min-width: 5;
+    background: $error-darken-1;
+    color: #ffe3e3;
+    text-style: bold;
+}
+
+#topbar #close-all:hover {
+    background: $error;
+    color: $text;
+}
+
+#topbar Button:hover {
+    background: $primary-lighten-2;
+}
+
+#topbar Button:focus {
+    background: $primary-lighten-3;
+    color: $text;
+}
+
+#session-tabs {
+    height: 1fr;
+}
+
+#session-tabs Tabs {
+    display: none;
+}
+
+#tabstrip {
+    height: 1;
+    background: $panel;
+    padding: 0 1;
+    margin-top: 1;
+    scrollbar-size-horizontal: 0;
+}
+
+#tabstrip .tabitem {
+    height: 1;
+    width: auto;
+    margin: 0 1 0 0;
+}
+
+#tabstrip .tabbtn {
+    width: auto;
+    min-width: 6;
+    height: 1;
+    min-height: 1;
+    border: none;
+    padding: 0 1;
+    margin: 0;
+    background: $primary-darken-3;
+    color: $text-disabled;
+}
+
+#tabstrip .tabbtn.finished {
+    background: $panel;
+    color: $text-muted;
+}
+
+#tabstrip .tabbtn.active-tab {
+    background: $primary-lighten-1;
+    color: $text;
+    text-style: bold;
+}
+
+#tabstrip .tabclose.finished {
+    background: $panel;
+    color: $text-muted;
+}
+
+#tabstrip .tabclose.active-tab {
+    background: $primary-lighten-1;
+    color: $text;
+}
+
+#tabstrip .tabclose {
+    width: 3;
+    min-width: 3;
+    height: 1;
+    min-height: 1;
+    border: none;
+    padding: 0;
+    margin: 0;
+    background: $primary-darken-3;
+    color: $text-disabled;
+}
+
+#tabstrip .tabclose:hover {
+    background: $error;
+    color: $text;
+}
+
+SessionTab {
+    height: 1fr;
+}
+
+.session-header {
+    height: auto;
+    min-height: 1;
+    padding: 0 1;
+    text-style: bold;
+}
+
+.session-meta {
+    height: auto;
+    min-height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+ConsoleView {
+    height: 1fr;
+    min-height: 8;
+    border: round $primary;
+    padding: 0 1;
+}
+
+ConsoleView.capturing {
+    border: round $success;
+}
+
+.console-hint {
+    height: auto;
+    min-height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#vm-menu {
+    width: 64;
+    height: auto;
+    border: round $primary;
+    padding: 1 2;
+    margin: 4 8;
+}
+
+#vm-menu-title {
+    text-style: bold;
+    height: auto;
+    padding-bottom: 1;
+}
+
+#vm-menu-options {
+    height: auto;
+}
+
+#close-all-box {
+    width: 64;
+    height: auto;
+    border: round $error;
+    padding: 2 3;
+    margin: 4 8;
+}
+
+ConfirmCloseVmScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+#close-vm-box {
+    width: 72;
+    height: auto;
+    border: round $error;
+    background: $surface;
+    padding: 2 3;
+}
+
+#close-vm-title {
+    text-style: bold;
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-vm-text {
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-vm-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
+#close-all-title {
+    text-style: bold;
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-all-text {
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-all-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
+ProfilePickerScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+LaunchingScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+#launch-box {
+    width: 72;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+#launch-title {
+    height: 1;
+    text-style: bold;
+}
+
+#launch-status {
+    height: auto;
+    min-height: 1;
+    padding-top: 1;
+    color: $text;
+}
+
+#launch-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#picker-box {
+    width: 72;
+    height: auto;
+    max-height: 20;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+#picker-title {
+    height: 1;
+    text-style: bold;
+}
+
+#picker-sub {
+    height: 1;
+    color: $text-muted;
+}
+
+#picker-table {
+    height: 10;
+    margin-top: 1;
+}
+
+#picker-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+}

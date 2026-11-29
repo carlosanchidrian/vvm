@@ -13,6 +13,7 @@ import pytest
 
 from vvm import audit
 from vvm.host_check import CheckResult
+from vvm.vm import ProcessIO
 
 CLEAN_VERDICT = "SIN HALLAZGOS EN LO COMPROBADO"
 
@@ -23,6 +24,7 @@ def _snapshot(
     shm_entries: tuple[str, ...] = (),
     qemu_pids: tuple[str, ...] = (),
     taken_at: str = "2026-10-24T10:00:00Z",
+    memfds: tuple[str, ...] = (),
 ) -> audit.Snapshot:
     return audit.Snapshot(
         shmem_kb=shmem_kb,
@@ -30,6 +32,7 @@ def _snapshot(
         shm_entries=shm_entries,
         qemu_pids=qemu_pids,
         taken_at=taken_at,
+        memfds=memfds,
     )
 
 
@@ -100,6 +103,23 @@ def test_prechequeo_con_avisos_indica_el_resto_ok():
     assert "Resto: 1 comprobaciones OK." in report
     assert "Apto: las" not in report
     assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_aviso_de_p2_bajo_mem_no_se_etiqueta_como_bloqueante():
+    # P2 es bloqueante por tabla, pero en WARN (--mem < 2048) solo avisa.
+    p2 = _check(
+        "P2",
+        "Memoria RAM suficiente",
+        "WARN",
+        True,
+        "MemAvailable=8000 MB; necesario=1028 MB; aviso: --image con --mem 1024 MB",
+        "usa al menos --mem 2048",
+    )
+
+    report = audit.build_report(_snapshot(), _snapshot(), checks=(p2,), forced=False)
+
+    assert "P2 AVISO (no bloqueante) Memoria RAM suficiente:" in report
+    assert "P2 AVISO (bloqueante)" not in report
 
 
 def test_sesion_sin_prechequeo_carga_como_desconocida(tmp_path: Path):
@@ -243,6 +263,20 @@ def test_deltas_de_memoria_con_signo():
     assert "MemAvailable: antes 4000000 kB, después 3999000 kB, delta -1000 kB" in report
 
 
+def test_cabecera_instantanea_final_no_se_confunde_con_cierre():
+    before = _snapshot(taken_at="2026-10-24T10:00:00Z")
+    after = _snapshot(taken_at="2026-10-24T10:05:00Z")
+
+    report = audit.build_report(before, after)
+    lines = report.splitlines()
+    cierres = [line for line in lines if line.strip().startswith("Cierre:")]
+    instantaneas = [line for line in lines if line.startswith("Instantánea final:")]
+
+    assert len(cierres) == 1
+    assert len(instantaneas) == 1
+    assert instantaneas[0] == "Instantánea final: 2026-10-24T10:05:00Z"
+
+
 def test_informe_es_determinista():
     before = _snapshot(shm_entries=("b", "a"))
     after = _snapshot(shm_entries=("a", "b", "c"), qemu_pids=("99", "100"))
@@ -260,6 +294,7 @@ def test_save_load_roundtrip(tmp_path: Path):
         shm_entries=("a", "b"),
         qemu_pids=("11", "12"),
         taken_at="2026-10-24T10:05:00Z",
+        memfds=("memfd:displaysurface",),
     )
     path = tmp_path / "estado" / "vvm" / "last-session.json"
 
@@ -315,6 +350,11 @@ def test_take_snapshot_compone_lectores(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(audit, "list_shm_entries", lambda shm_dir=audit.SHM_PATH: ("x",))
     monkeypatch.setattr(audit, "live_qemu_pids", lambda proc_dir=audit.PROC_PATH: ("777",))
+    monkeypatch.setattr(
+        audit,
+        "list_memfd_names",
+        lambda proc_dir=audit.PROC_PATH: ("memfd:displaysurface",),
+    )
 
     snapshot = audit.take_snapshot()
 
@@ -322,7 +362,332 @@ def test_take_snapshot_compone_lectores(monkeypatch: pytest.MonkeyPatch):
     assert snapshot.mem_available_kb == 5678
     assert snapshot.shm_entries == ("x",)
     assert snapshot.qemu_pids == ("777",)
+    assert snapshot.memfds == ("memfd:displaysurface",)
     assert snapshot.taken_at.endswith("Z")
+
+
+def _fake_memfd(proc: Path, pid: str, fd: str, target: str) -> None:
+    fd_dir = proc / pid / "fd"
+    fd_dir.mkdir(parents=True, exist_ok=True)
+    (fd_dir / fd).symlink_to(target)
+
+
+def test_list_memfd_names_lee_enlaces_y_normaliza_deleted(tmp_path: Path):
+    _fake_memfd(tmp_path, "100", "3", "/memfd:displaysurface (deleted)")
+    _fake_memfd(tmp_path, "100", "4", "/memfd:wayland-cursor (deleted)")
+    _fake_memfd(tmp_path, "200", "5", "/memfd:pulseaudio")
+    _fake_memfd(tmp_path, "200", "6", "/home/ejemplo/fichero")
+
+    assert audit.list_memfd_names(tmp_path) == (
+        "memfd:displaysurface",
+        "memfd:pulseaudio",
+        "memfd:wayland-cursor",
+    )
+
+
+def test_list_memfd_names_ignora_ficheros_regulares_con_memfd_en_el_nombre(
+    tmp_path: Path,
+):
+    regular = tmp_path / "memfd:regular"
+    regular.write_bytes(b"")
+    _fake_memfd(tmp_path, "100", "3", str(regular))
+    _fake_memfd(tmp_path, "100", "4", f"{regular} (deleted)")
+    _fake_memfd(tmp_path, "100", "5", "/memfd:displaysurface")
+
+    assert audit.list_memfd_names(tmp_path) == ("memfd:displaysurface",)
+
+
+def test_memfds_de_la_pila_del_anfitrion_no_son_hallazgo():
+    before = _snapshot()
+    after = _snapshot(
+        taken_at="2026-10-24T10:05:00Z",
+        memfds=(
+            "memfd:displaysurface",
+            "memfd:wayland-cursor",
+            "memfd:pulseaudio",
+        ),
+    )
+
+    report = audit.build_report(before, after)
+
+    assert "Memfds nuevos de la pila del anfitrión (no del guest): " in report
+    assert "memfd:displaysurface" in report
+    assert "Memfds nuevos fuera de esa pila: ninguno" in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_memfd_nuevo_fuera_de_la_pila_es_hallazgo():
+    before = _snapshot()
+    after = _snapshot(
+        taken_at="2026-10-24T10:05:00Z",
+        memfds=("memfd:displaysurface", "memfd:desconocido"),
+    )
+
+    report = audit.build_report(before, after)
+
+    assert "memfd:displaysurface" in report
+    assert _last_line(report) == (
+        "HALLAZGOS: memfd nuevo fuera de la pila del anfitrión: memfd:desconocido"
+    )
+
+
+def _io(write_bytes: int = 0) -> ProcessIO:
+    return ProcessIO(
+        rchar=1000,
+        wchar=2000,
+        read_bytes=3000,
+        write_bytes=write_bytes,
+    )
+
+
+def test_io_con_gui_declara_hallazgo_y_no_niega_el_bloque():
+    extras = audit.SessionExtras(
+        image_mode=True, disk_mb=0, process_io=_io(868_352)
+    )
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "I/O del anfitrión con GUI: 868352 B; " in report
+    assert "QEMU no tiene ningún dispositivo de bloque abierto" in report
+    assert "rchar:       1000 B" in report
+    assert "write_bytes: 868352 B" in report
+    assert _last_line(report) == (
+        "HALLAZGOS: I/O del anfitrión con GUI: 868352 B; "
+        "QEMU no tiene ningún dispositivo de bloque abierto"
+    )
+
+
+def test_io_con_gui_sin_escrituras_no_es_hallazgo():
+    extras = audit.SessionExtras(image_mode=True, process_io=_io(0))
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "Sin escrituras a bloque detectadas" in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_io_imagen_con_disco_de_datos_no_niega_el_bloque():
+    extras = audit.SessionExtras(
+        image_mode=True, disk_mb=256, process_io=_io(868_352)
+    )
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "QEMU no tiene ningún dispositivo de bloque abierto" not in report
+    nota = (
+        "I/O con GUI y disco de datos: 868352 B; "
+        "no se puede atribuir solo al anfitrión"
+    )
+    assert nota in report
+    assert _last_line(report) == "HALLAZGOS: " + nota
+
+
+def test_io_imagen_sin_medida_del_disco_no_afirma_que_no_haya_bloque():
+    # Sesión antigua: `extras` con imagen e I/O, pero sin `disk_mb`.
+    extras = audit.SessionExtras(image_mode=True, process_io=_io(868_352))
+    assert extras.disk_mb is None
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "QEMU no tiene ningún dispositivo de bloque abierto" not in report
+    nota = (
+        "I/O con GUI: 868352 B; el disco de datos no se midió en esta sesión, "
+        "así que la escritura no se puede atribuir solo al anfitrión"
+    )
+    assert nota in report
+    assert _last_line(report) == "HALLAZGOS: " + nota
+
+
+def test_save_load_conserva_disk_mb_sin_medir(tmp_path: Path):
+    path = tmp_path / "sesion.json"
+    extras = audit.SessionExtras(
+        image_mode=True, disk_mb=None, process_io=ProcessIO(1, 2, 3, 4)
+    )
+
+    audit.save_session(path, _snapshot(), _snapshot(), extras=extras)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["extras"]["disk_mb"] is None
+    assert audit.load_session_full(path).extras == extras
+
+
+def test_io_imagen_sin_disco_mantiene_la_frase_de_la_especificacion():
+    extras = audit.SessionExtras(image_mode=True, disk_mb=0, process_io=_io(4096))
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert (
+        "I/O del anfitrión con GUI: 4096 B; "
+        "QEMU no tiene ningún dispositivo de bloque abierto"
+    ) in report
+
+
+def test_io_kernel_write_bytes_cero_es_el_testigo():
+    extras = audit.SessionExtras(image_mode=False, process_io=_io(0))
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "write_bytes=0: no llegó ningún byte a un dispositivo de bloque." in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_io_kernel_con_escrituras_rompe_el_testigo():
+    extras = audit.SessionExtras(image_mode=False, process_io=_io(4096))
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert _last_line(report) == (
+        "HALLAZGOS: I/O de disco inesperada en modo kernel: write_bytes=4096 B"
+    )
+
+
+def test_io_no_disponible_se_declara_sin_inventar_medidas():
+    extras = audit.SessionExtras(image_mode=True, process_io=None)
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "No disponible: no se pudo leer /proc/<pid>/io" in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_extras_del_cierre_aparecen_en_el_informe():
+    extras = audit.SessionExtras(
+        closure="SIGTERM",
+        killed_after=5.0,
+        wipe=audit.WipeInfo(requested=True, disk_mb=256, seconds=0.5),
+        image_mode=True,
+    )
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "Cierre: SIGTERM" in report
+    assert "QEMU no atendió el SIGTERM: SIGKILL a los 5 s" in report
+    assert "Wipe: 256 MiB a cero en 0.500 s" in report
+    assert "ISO: copia anónima liberada al cerrar; no se sobrescribe" in report
+
+
+def test_sigkill_tras_la_espera_es_hallazgo():
+    extras = audit.SessionExtras(killed_after=5.0)
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "QEMU no atendió el SIGTERM: SIGKILL a los 5 s" in report
+    assert _last_line(report) == (
+        "HALLAZGOS: QEMU no atendió el SIGTERM: SIGKILL a los 5 s"
+    )
+
+
+def test_error_de_wipe_es_hallazgo():
+    extras = audit.SessionExtras(wipe=audit.WipeInfo(True, 256, error="EIO"))
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "Wipe: error: EIO" in report
+    assert _last_line(report) == "HALLAZGOS: borrado del disco falló: EIO"
+
+
+def test_cierre_limpio_sigue_siendo_sin_hallazgos():
+    extras = audit.SessionExtras(
+        closure="normal",
+        wipe=audit.WipeInfo(requested=True, disk_mb=256, seconds=0.1),
+        process_io=_io(0),
+    )
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "QEMU no atendió el SIGTERM" not in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_wipe_sin_disco_y_no_solicitado_se_declaran():
+    sin_disco = audit.build_report(
+        _snapshot(),
+        _snapshot(),
+        extras=audit.SessionExtras(wipe=audit.WipeInfo(True, 0)),
+    )
+    no_pedido = audit.build_report(_snapshot(), _snapshot())
+
+    assert "Wipe: sin disco de datos" in sin_disco
+    assert "Wipe: no solicitado" in no_pedido
+
+
+def test_save_load_conserva_los_extras(tmp_path: Path):
+    path = tmp_path / "sesion.json"
+    extras = audit.SessionExtras(
+        closure="SIGHUP",
+        killed_after=None,
+        wipe=audit.WipeInfo(requested=True, disk_mb=8, seconds=0.01),
+        image_mode=True,
+        disk_mb=256,
+        process_io=ProcessIO(1, 2, 3, 4),
+    )
+
+    audit.save_session(path, _snapshot(), _snapshot(), extras=extras)
+
+    assert audit.load_session_full(path).extras == extras
+
+
+def test_sesion_antigua_sin_extras_declara_cierre_desconocido(tmp_path: Path):
+    path = tmp_path / "antigua.json"
+    path.write_text(
+        json.dumps({"before": asdict(_snapshot()), "after": asdict(_snapshot())}),
+        encoding="utf-8",
+    )
+
+    session = audit.load_session_full(path)
+
+    assert session.extras == audit.SessionExtras()
+    assert session.extras.closure is None
+    report = audit.build_report(session.before, session.after, extras=session.extras)
+    assert "Cierre: desconocido" in report
+    assert "Cierre: normal" not in report
+
+
+def test_cierre_normal_solo_cuando_se_midio():
+    extras = audit.SessionExtras(closure="normal")
+
+    report = audit.build_report(_snapshot(), _snapshot(), extras=extras)
+
+    assert "Cierre: normal" in report
+
+
+def test_sesion_antigua_sin_memfds_dice_no_medido(tmp_path: Path):
+    path = tmp_path / "antigua.json"
+    bloque = asdict(_snapshot())
+    bloque.pop("memfds")
+    path.write_text(
+        json.dumps({"before": bloque, "after": bloque}),
+        encoding="utf-8",
+    )
+
+    session = audit.load_session_full(path)
+
+    assert session.before.memfds is None
+    assert session.after.memfds is None
+    report = audit.build_report(session.before, session.after)
+    assert "no medido en esta sesión" in report
+    assert "Memfds nuevos fuera de esa pila: ninguno" not in report
+    assert _last_line(report) == CLEAN_VERDICT
+
+
+def test_memfds_vacios_medidos_se_informan_como_ninguno():
+    before = _snapshot(memfds=())
+    after = _snapshot(memfds=(), taken_at="2026-10-24T10:05:00Z")
+
+    report = audit.build_report(before, after)
+
+    assert "Memfds nuevos fuera de esa pila: ninguno" in report
+    assert "no medido" not in report
+
+
+def test_save_load_conserva_memfds_no_medidos(tmp_path: Path):
+    path = tmp_path / "sesion.json"
+
+    audit.save_session(path, _snapshot(memfds=None), _snapshot(memfds=None))
+
+    before, after = audit.load_session(path)
+    assert before.memfds is None
+    assert after.memfds is None
+    assert json.loads(path.read_text(encoding="utf-8"))["before"]["memfds"] is None
 
 
 def test_list_shm_entries_solo_lee(tmp_path: Path):
