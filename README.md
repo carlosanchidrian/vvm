@@ -87,7 +87,8 @@ perfil). Un perfil inexistente o un TOML ausente salen con código 2 y explican
 qué ruta o qué nombres se esperaban. La TUI permite crear, editar y eliminar
 perfiles con `n`, `e` y `d`; guarda solo el bloque afectado, así que conserva
 los comentarios y el orden del resto del fichero, y las rutas bajo `$HOME` como
-`~/`. Al borrar el `default`,
+`~/`. El perfil por defecto se marca con ★ y se fija o quita desde la casilla
+«Perfil por defecto» del formulario. Al borrar el `default`,
 pasa a serlo el primer perfil alfabético que quede; si el fichero no tenía
 `default`, no se inventa, y un `default` roto se deja como está para que
 `default_warning` lo declare.
@@ -268,71 +269,90 @@ python3 -m vvm tui [--profile NOMBRE]
 
 Abre la TUI de Textual. Es un front-end: no abre `/proc` ni lanza procesos;
 usa `session`, `supervisor`, `console`, `host_check`, `audit`, `images` y `vm`
-(solo para construir la línea que inspecciona el pre-chequeo). Sin terminal
-interactivo o sin el extra, sale con código 2 y explica qué falta; el resto de
-subcomandos siguen funcionando sin Textual ni pyte.
+(solo para construir la línea que inspecciona el pre-chequeo). El extra `tui`
+instala `textual>=3` y `pyte`. Sin terminal interactivo o sin el extra, sale con
+código 2 y explica qué falta; el resto de subcomandos siguen funcionando sin
+Textual ni pyte.
 
 Pantallas y teclas:
 
 - **Perfiles**: `enter` arrancar, `c` pre-chequeo sin arrancar, `n` crear un
   perfil, `e` editar el seleccionado, `d` eliminarlo (con confirmación),
-  `a` último informe y `q` salir. El formulario tiene campos `Red` y `Publicar`
-  que se parsean con las mismas funciones que el CLI y se validan con
-  `vm._validate_config`; editar un perfil conserva su red. Si el TOML no existe,
-  la pantalla se abre vacía y `n` permite crear el primero; el formulario valida
-  las mismas reglas que `run` y guarda los cambios de forma atómica. Un nombre
-  duplicado se rechaza sin sobrescribir y el nombre no se cambia al editar.
-- **Pre-chequeo**: P1-P10 con estado, evidencia y remedio; `enter` seguir,
-  `f` forzar, `r` repetir y `esc` volver.
-- **Centro de control**: una pestaña por VM. La cabecera muestra `● id · perfil ·
-  estado · uptime · RAM · PID` y una segunda línea `red: …` con las NICs de la
-  sesión; debajo, el panel de I/O y memoria, la consola
-  serie interactiva y el aviso de ventana GTK, wipe y consola. La etiqueta pasa
-  por `●` viva, `◐` cerrando y `○` terminada. Al terminar una VM la pestaña no
-  se cierra: sustituye la consola por su informe en un panel con scroll (rueda
-  o `PageDown`).
-- **Informe**: el texto de `build_report()` tal cual, con desplazamiento;
-  `g` guardar, `y` copiar y `esc` volver.
+  `a` último informe y `esc` (o `q`) salir. La tabla marca con ★ el perfil por
+  defecto; el formulario tiene una casilla «Perfil por defecto», y `Red`/
+  `Publicar` se parsean con las mismas funciones que el CLI. La fuente (ISO o
+  kernel+initrd) atenúa los campos que no aplican. Si el TOML no existe, la
+  pantalla se abre vacía y `n` permite crear el primero; el formulario valida
+  las mismas reglas que `run` y guarda de forma atómica, conservando comentarios
+  y orden. Un nombre duplicado se rechaza y el nombre no se cambia al editar.
+- **Selector de arranque**: `n` (o el ⌂ de la barra) abre una superposición para
+  arrancar otra VM sin perder las pestañas. Añade la columna EN MARCHA con las
+  VMs vivas de cada perfil, marca el ★ del defecto, `p` gestiona perfiles y
+  `esc` vuelve.
+- **Pre-chequeo**: P1-P10 en ID/ESTADO/COMPROBACIÓN; el panel de detalle muestra
+  evidencia y remedio del check seleccionado, y el cursor arranca en el primer
+  fallo. `enter` seguir, `f` forzar solo si hay fallos bloqueantes, `r` repetir
+  y `esc` volver. El veredicto cita la evidencia; en modo consulta (`c`) dice
+  «Solo consulta» y `enter` vuelve a la lista.
+- **Centro de control**: una pestaña por VM con la etiqueta «perfil · cola del
+  id» para distinguir dos VMs del mismo perfil; las terminadas se atenúan y la
+  tira se desplaza. La cabecera muestra id · perfil · estado (`●` viva, `◐`
+  cerrando, `○` terminada) · uptime · RAM · PID (`—` si ya no corre) y una
+  segunda línea `red:` con las NICs. Debajo, el panel de I/O y memoria, la
+  consola y el informe. Al terminar, la pestaña no se cierra: muestra el
+  informe y `r` alterna consola e informe. Si la VM muere sola, avisa con el
+  código de salida y congela uptime y PID.
+- **Arranque**: con ISO, un modal muestra el avance de la copia a RAM y `esc` la
+  cancela; la interfaz sigue respondiendo mientras copia.
+- **Informe**: el texto de `build_report()` tal cual, con scroll; `g` guardar en
+  `last-report-AAAAMMDD-HHMMSS.txt`, `y` copiar el texto completo y `esc`
+  volver.
 
 Consola serie: QEMU escucha en un socket Unix dentro del runtime de la sesión y
-la TUI lo conecta a una pantalla VT100 con pyte. `enter` con el panel enfocado
-activa la captura: las teclas van al guest (incluidas `q`, `s` y `Ctrl-C`) y el
-borde se pone verde. Con una selección hecha con el ratón (sin `Shift`), `Ctrl-C` la copia al
-portapapeles; el atajo de pegado de tu terminal (`Ctrl+Shift+V` en GNOME/Konsole)
-pega en el guest. La copia usa `wl-copy`, `xclip` o `xsel` si están instalados;
-si no, OSC 52, que algunos terminales ignoran. Si no aparece, selecciona con
-`Shift` y usa el copiar del terminal; el informe se guarda con `g` en el
-`ReportScreen`. La consola guarda **2000 líneas en RAM** con `pyte.HistoryScreen`:
-la rueda del ratón sube por el historial y el borde pasa a `HISTORIAL — rueda
-abajo para volver`; con la rueda abajo (o cuando llega output nuevo) vuelve al
-fondo. Nada de eso toca el disco. `Ctrl-G` es la única salida: abre el menú de la VM activa.
+la TUI lo conecta a una pantalla VT100 con pyte. `enter` o `Ctrl-G` con el panel
+enfocado activa la captura: las teclas van al guest (incluidas `q`, `s` y
+`Ctrl-C`) y el borde se pone verde; `Ctrl-G` vuelve a salir. Con una selección
+hecha con el ratón (sin `Shift`), `Ctrl-C` la copia al portapapeles desde
+cualquier pantalla; el atajo de pegado de tu terminal (`Ctrl+Shift+V` en
+GNOME/Konsole) pega en el guest. La copia usa `wl-copy` (Wayland), `xclip` o
+`xsel` si están instalados; si no, OSC 52, que algunos terminales ignoran. El
+aviso dice con qué se copió; si no aparece, selecciona con `Shift` y usa el
+copiar del terminal. La consola guarda **2000 líneas en RAM** con
+`pyte.HistoryScreen`: la rueda del ratón sube por el historial y el borde pasa a
+`HISTORIAL — rueda abajo para volver`; con la rueda abajo (o cuando llega output
+nuevo) vuelve al fondo. Nada de eso toca el disco.
 
 | Tecla | Dónde | Acción |
 |---|---|---|
-| `Ctrl-G` | siempre | menú de la VM activa (sale de la captura) |
-| `n` | menú / centro | nueva VM |
-| `s` | menú | parar esa VM (SIGTERM) y mostrar su informe |
-| `w` | menú | alternar wipe de esa VM |
-| `r` | menú | ver el informe de la pestaña |
-| `←` / `→` | menú | pestaña anterior / siguiente |
-| `q` | sin captura / menú | cerrar **solo** la VM activa |
-| `c` | menú | enviar `Ctrl-C` al guest |
-| `Ctrl-C` | captura | copiar la selección; sin selección, `Ctrl-C` al guest |
+| `Ctrl-G` | centro de control | entrar o salir de la captura de la consola activa |
+| `enter` | consola | entrar en la captura |
+| `enter` | perfiles / selector / pre-chequeo | arrancar o seguir |
+| `n` | centro de control | nueva VM (selector de perfiles) |
+| `n` | perfiles | nuevo perfil |
+| `s` | centro de control | parar la VM activa (SIGTERM) y mostrar su informe |
+| `w` | centro de control | alternar wipe de la VM activa |
+| `r` | centro de control | alternar consola e informe |
+| `r` | pre-chequeo | repetir los chequeos |
+| `q` | centro de control | cerrar **solo** la VM activa (confirma si sigue viva) |
+| `q` | perfiles / informe | salir; con VMs vivas vuelve al centro de control |
+| `Ctrl-C` | fuera de captura | copiar la selección de cualquier pantalla |
+| `Ctrl-C` | captura | enviar `Ctrl-C` al guest |
 | pegar | captura | atajo de pegado del terminal (`Ctrl+Shift+V` en GNOME/Konsole) |
 | `Ctrl-Q` | siempre | **todas** con wipe, con confirmación, y salir |
-| `enter` | panel | entrar en la consola (captura) |
+| `tab` + `enter` | confirmaciones destructivas | confirmar; al abrir, Cancelar tiene el foco y `esc` cancela |
 | rueda | consola | subir/bajar por las 2000 líneas de historial (en RAM) |
 
-La barra superior tiene dos iconos: `●` a la izquierda (tooltip «Menú de VMs»)
-abre la lista de perfiles sin parar ninguna VM, y `✕` a la derecha (tooltip
-«Cerrar todo + wipe») abre la confirmación que recuerda que se pondrá a cero el
-disco de cada VM: `enter` confirma, `esc` cancela y el foco inicial está en
-Cancelar.
-Los cierres corren en un hilo para no congelar la pantalla. Si el cierre lo
-inicia SIGTERM, SIGHUP o SIGINT, la app sale con 128+señal. `q` en la última
-pestaña vuelve a la lista de perfiles sin cerrar la aplicación. Si hay VMs
-vivas y `q` se pulsa en perfiles, pre-chequeo o informe, se vuelve al centro de
-control; no se cierra nada sin el modal de cierre total.
+La barra superior tiene dos botones: `⌂` a la izquierda (tooltip «Elegir perfil
+para arrancar otra VM (n)») abre el selector sin parar ninguna VM, y `✖` a la
+derecha (tooltip «Cerrar todas las VM y hacer wipe (Ctrl-Q)») abre la
+confirmación. Las tres confirmaciones destructivas —cerrar una VM, cerrar todo
+y borrar un perfil— abren con Cancelar enfocado: `enter` con ese foco cancela y
+destruir exige tabular al botón rojo. Los cierres corren en un hilo para no
+congelar la pantalla. Si el cierre lo inicia SIGTERM, SIGHUP o SIGINT, la app
+sale con 128+señal. `q` en la última pestaña vuelve a la lista de perfiles sin
+cerrar la aplicación. Si hay VMs vivas y `q` se pulsa en perfiles, pre-chequeo o
+informe, se vuelve al centro de control; con VMs vivas, no se cierra nada sin el
+modal de cierre total.
 
 La app no se cierra cuando una VM termina. Hay dos cadencias: el temporizador
 de métricas toma una instantánea de memoria por tick y la comparte entre las
