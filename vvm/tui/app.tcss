@@ -45,6 +45,15 @@ Footer {
     color: $text-muted;
 }
 
+#check-detail {
+    height: auto;
+    min-height: 3;
+    border: round $primary;
+    margin: 1 1 0 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
 #precheck-verdict {
     text-style: bold;
     padding: 1 2;

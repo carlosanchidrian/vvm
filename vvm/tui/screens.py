@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -595,11 +596,35 @@ class PreCheckScreen(Screen):
         yield Header(show_clock=True)
         yield Static("", id="precheck-title")
         yield CheckTable()
+        yield Static("", id="check-detail")
         yield Static("", id="precheck-verdict")
         yield Footer()
 
     def on_mount(self) -> None:
         self.reload()
+
+    def _by_id(self) -> dict[str, CheckResult]:
+        return {result.id: result for result in self.results}
+
+    def _show_detail(self, check_id: str | None) -> None:
+        """Evidencia y remedio completos del check seleccionado."""
+        detail = self.query_one("#check-detail", Static)
+        result = self._by_id().get(check_id or "")
+        if result is None:
+            detail.update("")
+            return
+        handle = f"{result.id} · {result.vector}"
+        lines = [handle, f"Evidencia: {result.evidence}"]
+        if result.status != "OK" and result.remediation:
+            lines.append(f"Remedio: {result.remediation}")
+        detail.update("\n".join(lines))
+
+    def on_data_table_row_highlighted(
+        self, event: DataTable.RowHighlighted
+    ) -> None:
+        if event.data_table.id == "check-table":
+            value = event.row_key.value
+            self._show_detail(str(value) if value else None)
 
     def reload(self) -> None:
         self.query_one("#precheck-title", Static).update(
@@ -612,35 +637,64 @@ class PreCheckScreen(Screen):
             self.results = ()
             self.config = None
             self.query_one(CheckTable).load([])
+            self.query_one("#check-detail", Static).update("")
             self.query_one("#precheck-verdict", Static).update(f"Error: {exc}")
+            self.refresh_bindings()
             return
 
         self.error = None
         self.config = config
         self.results = tuple(results)
-        self.query_one(CheckTable).load(results)
+        table = self.query_one(CheckTable)
+        table.load(results)
+        self._show_detail(None)
+        if results:
+            first_bad = next(
+                (i for i, result in enumerate(results) if result.status != "OK"),
+                0,
+            )
+            table.move_cursor(row=first_bad)
 
         blocking = _blocking(results)
         warnings = _warnings(results)
         if blocking:
-            names = ", ".join(result.vector for result in blocking)
-            verdict = (
-                f"NO apto: {len(blocking)} fallo(s) bloqueante(s): {names}. "
-                "Pulsa f para forzar y arrancar."
+            detail = "; ".join(
+                f"{result.id} · {result.vector}: {result.evidence}"
+                for result in blocking[:2]
             )
+            if len(blocking) > 2:
+                detail += f"; +{len(blocking) - 2} más"
+            base = (
+                f"NO apto: {len(blocking)} fallo(s) bloqueante(s). {detail}."
+            )
+            hint = " Pulsa f para forzar y arrancar."
         elif warnings:
-            verdict = (
-                f"Apto para arrancar, con {len(warnings)} aviso(s). "
-                "Pulsa enter para seguir."
-            )
+            base = f"Apto para arrancar, con {len(warnings)} aviso(s)."
+            hint = " Pulsa enter para seguir."
         else:
-            verdict = "Apto para arrancar. Pulsa enter para seguir."
+            base = "Apto para arrancar."
+            hint = " Pulsa enter para seguir."
+        if self.check_only:
+            verdict = f"Solo consulta. {base} Enter vuelve a la lista."
+        else:
+            verdict = base + hint
         self.query_one("#precheck-verdict", Static).update(verdict)
+        self.refresh_bindings()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id == "check-table":
             event.stop()
             self.action_continue()
+
+    def check_action(
+        self, action: str, parameters: tuple[object, ...]
+    ) -> bool | None:
+        """«Forzar» solo tiene sentido si hay algo bloqueante y se va a arrancar."""
+        if action == "force" and (
+            self.check_only or not _blocking(self.results)
+        ):
+            return False
+        return True
 
     def action_continue(self) -> None:
         if self.check_only:
@@ -665,6 +719,10 @@ class PreCheckScreen(Screen):
             return
         if self.config is None:
             self.app.notify("No hay un pre-chequeo válido", severity="warning")
+            return
+        if not _blocking(self.results):
+            # Sin fallos no hay nada que forzar: es un «seguir» normal.
+            self.action_continue()
             return
         self.app.start_session(self.profile, self.config, self.results, forced=True)
 
@@ -722,6 +780,7 @@ class MainScreen(Screen):
         """True cuando la barra superior y las pestañas ya están compuestas."""
         try:
             self.query_one("#topbar-title", Static)
+            self.query_one("#tabstrip", Horizontal)
             self.query_one(TabbedContent)
         except NoMatches:
             return False
@@ -775,7 +834,17 @@ class MainScreen(Screen):
 
     async def _add_tab_buttons(self, runtime: SessionRuntime, tab: SessionTab) -> None:
         """Pestaña con forma de navegador: etiqueta que activa y ✕ que cierra."""
-        strip = self.query_one("#tabstrip", Horizontal)
+        strip: Horizontal | None = None
+        for _ in range(100):
+            try:
+                strip = self.query_one("#tabstrip", Horizontal)
+                break
+            except NoMatches:
+                if not self.is_mounted:
+                    return
+                await asyncio.sleep(0.01)
+        if strip is None:  # pragma: no cover - pantalla desmontada
+            return
         item = Horizontal(
             Button(
                 runtime.label,

@@ -25,21 +25,19 @@ def _format_kb(value: int) -> str:
 
 
 class CheckTable(DataTable):
-    """Tabla P1-P10 con estado, evidencia y remedio."""
+    """Tabla P1-P10 con lo esencial; evidencia y remedio van al detalle."""
 
     def __init__(self) -> None:
         super().__init__(id="check-table", cursor_type="row", zebra_stripes=True)
 
     def load(self, results: Sequence[CheckResult]) -> None:
         self.clear(columns=True)
-        self.add_columns("ID", "ESTADO", "COMPROBACIÓN", "EVIDENCIA", "REMEDIO")
+        self.add_columns("ID", "ESTADO", "COMPROBACIÓN")
         for result in results:
             self.add_row(
                 result.id,
                 result.status,
                 result.vector,
-                result.evidence,
-                result.remediation if result.status != "OK" else "",
                 key=result.id,
             )
 
