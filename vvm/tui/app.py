@@ -37,6 +37,7 @@ from vvm.session import Session
 
 from .screens import (
     CloseAllScreen,
+    ConfirmCloseVmScreen,
     DeleteProfileScreen,
     LaunchingScreen,
     MainScreen,
@@ -552,6 +553,26 @@ class VvmApp(App):
             self.main_screen = None
             if not await self._pop_to_profiles():
                 self.show_profiles()
+
+    def request_close_session(self, runtime_id: str) -> None:
+        """Cierra una pestaña; si la VM sigue viva, pide confirmación antes."""
+        runtime = self.sessions.get(runtime_id)
+        if runtime is None or runtime.removing:
+            return
+        live = (
+            runtime.report is None
+            and not runtime.finishing
+            and runtime.session.running
+        )
+        if not live:
+            self.close_session(runtime_id)
+            return
+        self.push_screen(
+            ConfirmCloseVmScreen(runtime.id, runtime.label),
+            callback=lambda confirmed: (
+                self.close_session(runtime_id) if confirmed else None
+            ),
+        )
 
     def close_session(self, runtime_id: str) -> None:
         """Cierra solo la VM indicada; la app sigue viva."""

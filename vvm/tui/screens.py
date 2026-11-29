@@ -413,9 +413,6 @@ class DeleteProfileScreen(Screen):
     """Confirmación antes de borrar un perfil del TOML."""
 
     BINDINGS = [
-        ("s", "confirm", "Sí, eliminar"),
-        ("enter", "confirm", "Sí, eliminar"),
-        ("n", "cancel", "Cancelar"),
         ("escape", "cancel", "Cancelar"),
     ]
 
@@ -447,6 +444,10 @@ class DeleteProfileScreen(Screen):
                 )
                 yield Button("Cancelar", id="delete-no")
         yield Footer()
+
+    def on_mount(self) -> None:
+        # Cancelar con el foco: borrar exige tabular al botón rojo y pulsar enter.
+        self.query_one("#delete-no", Button).focus()
 
     def action_confirm(self) -> None:
         previous_default = self.profiles_file.default
@@ -898,7 +899,7 @@ class MainScreen(Screen):
         runtime_id = self.active_runtime_id()
         if runtime_id is None:
             return
-        self.app.close_session(runtime_id)
+        self.app.request_close_session(runtime_id)
 
     def action_new_vm(self) -> None:
         self.app.open_vm_picker()
@@ -931,7 +932,52 @@ class MainScreen(Screen):
         elif button_id.startswith("tabbtn-"):
             self.activate_runtime(button_id.removeprefix("tabbtn-"))
         elif button_id.startswith("tabclose-"):
-            self.app.close_session(button_id.removeprefix("tabclose-"))
+            self.app.request_close_session(button_id.removeprefix("tabclose-"))
+
+
+class ConfirmCloseVmScreen(ModalScreen[bool]):
+    """Confirmación de una tecla antes de cerrar una VM que sigue viva."""
+
+    BINDINGS = [
+        Binding("enter", "confirm", "Confirmar", priority=True),
+        ("escape", "cancel", "Cancelar"),
+    ]
+
+    def __init__(self, runtime_id: str, label: str) -> None:
+        super().__init__()
+        self.runtime_id = runtime_id
+        self.label = label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="close-vm-box"):
+            yield Static(
+                f"¿Cerrar la VM «{self.label}»?", id="close-vm-title"
+            )
+            yield Static(
+                "Se parará y se quitará su pestaña. El informe se genera antes "
+                "de cerrar y queda como último informe (a).",
+                id="close-vm-text",
+            )
+            with Horizontal(id="close-vm-buttons"):
+                yield Button("Cancelar", id="cancel-vm")
+                yield Button(
+                    "Cerrar VM", id="confirm-vm", variant="error"
+                )
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel-vm", Button).focus()
+
+    def action_confirm(self) -> None:
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "confirm-vm":
+            self.dismiss(True)
+        elif event.button.id == "cancel-vm":
+            self.dismiss(False)
 
 
 class LaunchingScreen(ModalScreen[None]):

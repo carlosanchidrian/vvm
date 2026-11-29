@@ -27,6 +27,7 @@ from vvm.tui.app import VvmApp  # noqa: E402
 from vvm.tui.screens import (
     ProfilePickerScreen,  # noqa: E402
     CloseAllScreen,
+    ConfirmCloseVmScreen,
     DeleteProfileScreen,
     LaunchingScreen,
     MainScreen,
@@ -296,6 +297,15 @@ async def _wait_state(
         await pilot.pause(0.05)
 
 
+async def _confirm_close_vm(pilot) -> bool:
+    """Acepta la confirmación de cierre si la VM estaba viva."""
+    if isinstance(pilot.app.screen, ConfirmCloseVmScreen):
+        await pilot.press("enter")
+        await pilot.pause()
+        return True
+    return False
+
+
 async def _close_active_and_wait(pilot, app: VvmApp, timeout: float = 8.0) -> None:
     """Cierra la VM activa con q, saliendo antes de la captura si hace falta."""
     runtime_id = app.main_screen.active_runtime_id() if app.main_screen else None
@@ -306,6 +316,8 @@ async def _close_active_and_wait(pilot, app: VvmApp, timeout: float = 8.0) -> No
             await pilot.press("ctrl+g")
             await pilot.pause()
     await pilot.press("q")
+    await pilot.pause()
+    await _confirm_close_vm(pilot)
     await pilot.pause(1.0)
     deadline = time.monotonic() + timeout
     while app.workers:
@@ -481,6 +493,8 @@ def test_dos_vms_pestanas_y_cierre_granular(
                     assert tab is not None and tab.symbol == "●"
 
                 await pilot.press("q")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await pilot.pause(0.6)
 
                 assert isinstance(app.screen, MainScreen)
@@ -525,6 +539,8 @@ def test_q_sin_captura_cierra_solo_la_vm_activa(
                 second_session = app.sessions[second_id].session
 
                 await pilot.press("q")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await pilot.pause(0.6)
 
                 assert isinstance(app.screen, MainScreen)
@@ -581,16 +597,25 @@ def test_el_arranque_con_imagen_no_congela_la_tui(
             await pilot.press("enter")  # pre-chequeo
             await pilot.pause()
             await pilot.press("enter")  # arrancar: copia lenta en un hilo
-            await pilot.pause(0.1)
-            assert isinstance(app.screen, LaunchingScreen)
+            await _wait_state(
+                pilot,
+                lambda: isinstance(app.screen, LaunchingScreen),
+                "no apareció la pantalla de arranque",
+            )
             ticks_al_arrancar = len(ticks)
             await pilot.pause(0.2)
             # La interfaz sigue viva y el avance se pinta mientras copia.
             assert len(ticks) > ticks_al_arrancar
-            status = str(app.screen.query_one("#launch-status").render())
+            status = str(
+                app.screen.query_one("#launch-status").render()
+            )
             assert "Copiando" in status and "%" in status
             await _wait_sessions(pilot, app, 1)
-            assert isinstance(app.screen, MainScreen)
+            await _wait_state(
+                pilot,
+                lambda: isinstance(app.screen, MainScreen),
+                "el centro de control no sustituyó al pre-chequeo",
+            )
 
     asyncio.run(run())
 
@@ -644,6 +669,72 @@ def test_la_copia_del_iso_se_puede_cancelar(
             assert any("interrumpido" in aviso.lower() for aviso in avisos)
 
     asyncio.run(run())
+
+
+def test_cerrar_una_vm_viva_pide_confirmacion_y_una_terminada_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+
+                # Cancelar deja la VM viva y la pestaña en su sitio.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no pidió confirmación con la VM viva",
+                )
+                await pilot.press("escape")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, MainScreen),
+                    "escape no canceló el cierre",
+                )
+                assert runtime_id in app.sessions
+                assert app.sessions[runtime_id].session.running
+
+                # Enter confirma el cierre.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no volvió a pedir confirmación",
+                )
+                await pilot.press("enter")
+                await _wait_state(
+                    pilot,
+                    lambda: not app.sessions,
+                    "el cierre confirmado no retiró la VM",
+                )
+
+                # Una VM terminada se cierra sin preguntar.
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                second = next(iter(app.sessions))
+                await pilot.press("s")
+                await _wait_finished(pilot, app, second)
+                assert isinstance(app.screen, MainScreen)
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ProfilesScreen),
+                    "la pestaña terminada no se cerró sin confirmación",
+                )
+
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
 
 
 def test_ctrl_g_alterna_la_captura_y_las_teclas_actuan_sobre_la_vm_activa(
@@ -1564,7 +1655,7 @@ def test_borrar_el_default_reasigna_el_siguiente(
             await pilot.press("d")
             await pilot.pause()
             assert isinstance(app.screen, DeleteProfileScreen)
-            await pilot.press("s")
+            await pilot.click("#delete-yes")
             await pilot.pause()
             assert isinstance(app.screen, ProfilesScreen)
             assert "min" not in app.export_text()
@@ -1766,6 +1857,8 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
 
                 # la ✕ de la pestaña NO activa se lleva solo esa VM
                 await pilot.click(f"#tabclose-{segundo}")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await _wait_state(
                     pilot,
                     lambda: segundo not in app.sessions,
