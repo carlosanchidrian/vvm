@@ -1049,10 +1049,13 @@ class MainScreen(Screen):
 
 
 class ConfirmCloseVmScreen(ModalScreen[bool]):
-    """Confirmación de una tecla antes de cerrar una VM que sigue viva."""
+    """Confirmación de una tecla antes de cerrar una VM que sigue viva.
+
+    No hay binding de `enter`: lo recibe el botón enfocado, que al abrirse es
+    Cancelar. Cerrar exige tabular al botón rojo, igual que al borrar un perfil.
+    """
 
     BINDINGS = [
-        Binding("enter", "confirm", "Confirmar", priority=True),
         ("escape", "cancel", "Cancelar"),
     ]
 

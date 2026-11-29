@@ -299,8 +299,12 @@ async def _wait_state(
 
 
 async def _confirm_close_vm(pilot) -> bool:
-    """Acepta la confirmación de cierre si la VM estaba viva."""
+    """Acepta la confirmación de cierre si la VM estaba viva.
+
+    El modal abre con Cancelar enfocado: hay que tabular al botón rojo.
+    """
     if isinstance(pilot.app.screen, ConfirmCloseVmScreen):
+        await pilot.press("tab")
         await pilot.press("enter")
         await pilot.pause()
         return True
@@ -703,13 +707,30 @@ def test_cerrar_una_vm_viva_pide_confirmacion_y_una_terminada_no(
                 assert runtime_id in app.sessions
                 assert app.sessions[runtime_id].session.running
 
-                # Enter confirma el cierre.
+                # Enter con Cancelar enfocado tampoco cierra: el foco decide.
                 await pilot.press("q")
                 await _wait_state(
                     pilot,
                     lambda: isinstance(app.screen, ConfirmCloseVmScreen),
                     "q no volvió a pedir confirmación",
                 )
+                await pilot.press("enter")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, MainScreen),
+                    "enter con Cancelar enfocado cerró la VM",
+                )
+                assert runtime_id in app.sessions
+                assert app.sessions[runtime_id].session.running
+
+                # Tabular al botón rojo y confirmar sí cierra.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no pidió confirmación por tercera vez",
+                )
+                await pilot.press("tab")
                 await pilot.press("enter")
                 await _wait_state(
                     pilot,
