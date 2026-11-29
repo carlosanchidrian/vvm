@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from contextlib import asynccontextmanager
 import signal
 import subprocess
@@ -18,7 +19,7 @@ pytest.importorskip("textual")
 pytest.importorskip("pyte")
 
 from textual.containers import VerticalScroll  # noqa: E402
-from textual.widgets import Button, DataTable, Input, Select, Tabs  # noqa: E402
+from textual.widgets import Button, DataTable, Input, Select, Static, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
 from vvm import cli, host_check, net_host, profiles, vm  # noqa: E402
@@ -730,6 +731,82 @@ def test_cerrar_una_vm_viva_pide_confirmacion_y_una_terminada_no(
                     "la pestaña terminada no se cerró sin confirmación",
                 )
 
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_r_alterna_consola_e_informe_y_el_tiempo_se_congela(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                tab = await _wait_tab(pilot, app, runtime_id)
+                await pilot.press("s")
+                await _wait_finished(pilot, app, runtime_id)
+
+                console = tab.query_one(ConsoleView)
+                scroll = tab.query_one(".session-report", VerticalScroll)
+                assert console.display is False and scroll.display is True
+
+                header = tab.query_one(f"#session-header-{runtime_id}", Static)
+                primero = str(header.render())
+                await pilot.pause(1.2)
+                segundo = str(header.render())
+                assert "terminada" in primero and "PID —" in primero
+                # El tiempo no sigue corriendo con la VM parada.
+                assert re.search(r"\d+\.\d s", primero).group() == re.search(
+                    r"\d+\.\d s", segundo
+                ).group()
+
+                await pilot.press("r")
+                await pilot.pause()
+                assert console.display is True and scroll.display is False
+                await pilot.press("r")
+                await pilot.pause()
+                assert console.display is False and scroll.display is True
+
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_una_vm_que_muere_sola_avisa_con_el_codigo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _fake_qemu(tmp_path, "echo $$ >> %s\nexit 7\n" % marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    avisos: list[str] = []
+    original = app.notify
+    app.notify = lambda message, **kwargs: avisos.append(str(message)) or original(message, **kwargs)  # type: ignore[method-assign]
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                await _wait_finished(pilot, app, runtime_id)
+                assert any(
+                    "terminó con código 7" in aviso for aviso in avisos
+                )
+                await _close_active_and_wait(pilot, app)
                 await _quit_profiles(pilot, app)
 
         asyncio.run(run())

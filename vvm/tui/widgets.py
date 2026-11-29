@@ -176,6 +176,7 @@ class SessionRuntime:
     finishing: bool = False
     removing: bool = False
     pending_remove: bool = False
+    stopped_at: float | None = None
 
 
 class ConsoleView(Static):
@@ -284,6 +285,7 @@ class SessionTab(Vertical):
         self.runtime = runtime
         self._report_view: ReportView | None = None
         self._report_scroll: VerticalScroll | None = None
+        self._showing_report = False
 
     def compose(self):
         suffix = self.runtime.id
@@ -327,7 +329,9 @@ class SessionTab(Vertical):
     def _uptime(self) -> float:
         if self.runtime.session.started_at is None:
             return 0.0
-        return max(0.0, time.monotonic() - self.runtime.session.started_at)
+        # Al terminar, el tiempo se congela: una VM parada no sigue sumando.
+        end = self.runtime.stopped_at or time.monotonic()
+        return max(0.0, end - self.runtime.session.started_at)
 
     def _header(self) -> str:
         session = self.runtime.session
@@ -338,7 +342,7 @@ class SessionTab(Vertical):
             f"{self.runtime.id} · {self.runtime.label} · "
             f"{self.runtime.state} · {self._uptime():.1f} s · "
             f"{session.config.mem_mb} MB · PID "
-            f"{session.pid if session.started else 0}\n"
+            f"{session.pid if session.running else '—'}\n"
             f"red: {network or 'none'}"
         )
 
@@ -413,8 +417,7 @@ class SessionTab(Vertical):
             )
             hint = self.query_one(f"#console-hint-{self.runtime.id}", Static)
             if self.runtime.report is not None:
-                hint.display = True
-                hint.update("informe de la sesión · q cierra la pestaña")
+                pass  # lo gobierna `_apply_view` con el estado consola/informe
             elif self._console_view().capture:
                 # Con captura el borde verde y su título ya lo dicen todo.
                 hint.display = False
@@ -423,13 +426,8 @@ class SessionTab(Vertical):
                 hint.update("enter o Ctrl-G: consola · rueda: historial")
         except NoMatches:
             return
-        if self._report_view is not None and self.runtime.report is not None:
-            self._report_view.update(self.runtime.report)
-            self._report_view.display = True
-            if self._report_scroll is not None:
-                self._report_scroll.display = True
-                self._report_scroll.focus()
-            self._console_view().display = False
+        if self.runtime.report is not None:
+            self._apply_view()
 
     def _other_sessions(self) -> int:
         app = self.app
@@ -446,7 +444,7 @@ class SessionTab(Vertical):
         return self.query_one(ConsoleView)
 
     def refresh_console(self) -> None:
-        if self.runtime.report is not None:
+        if self.runtime.report is not None and self._showing_report:
             return
         try:
             self._console_view().refresh_view()
@@ -468,6 +466,7 @@ class SessionTab(Vertical):
         self.runtime.finishing = False
         self.runtime.report = report
         self.runtime.state = "terminada"
+        self._showing_report = True
         try:
             if self._report_view is None:
                 self._report_view = self.query_one(ReportView)
@@ -478,20 +477,48 @@ class SessionTab(Vertical):
                 )
                 self._report_scroll = scroll
             self._report_view.update(report)
-            self._report_view.display = True
-            scroll.display = True
-            scroll.focus()
-            self._console_view().display = False
+            self._apply_view()
             self.query_one(f"#session-header-{self.runtime.id}", Static).update(
                 self._header()
             )
-            hint = self.query_one(f"#console-hint-{self.runtime.id}", Static)
-            hint.display = True
-            hint.update("informe de la sesión · q cierra la pestaña")
             self.query_one(SessionPanel).update_state("terminada")
         except NoMatches:
             # La pestaña aún se está montando: `on_mount` pintará el informe.
             return
+
+    def toggle_report(self) -> bool:
+        """Alterna informe y consola; devuelve True si se ve el informe."""
+        if self.runtime.report is None:
+            return False
+        self._showing_report = not self._showing_report
+        self._apply_view()
+        return self._showing_report
+
+    def _apply_view(self) -> None:
+        """Pinta consola o informe (y su pista) según `_showing_report`."""
+        if self.runtime.report is None:
+            return
+        scroll = self._report_scroll
+        view = self._report_view
+        if scroll is None or view is None:
+            return
+        try:
+            console = self._console_view()
+            hint = self.query_one(f"#console-hint-{self.runtime.id}", Static)
+        except NoMatches:
+            return
+        showing = self._showing_report
+        view.display = showing
+        scroll.display = showing
+        console.display = not showing
+        hint.display = True
+        if showing:
+            hint.update("informe · r: consola · q cierra la pestaña")
+            scroll.focus()
+        else:
+            hint.update("consola · r: informe · q cierra la pestaña")
+            console.refresh_view()
+            console.focus()
 
     def toggle_wipe(self) -> bool:
         self.runtime.wipe = not self.runtime.wipe

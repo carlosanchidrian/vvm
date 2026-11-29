@@ -990,7 +990,7 @@ class MainScreen(Screen):
     def action_report(self) -> None:
         runtime_id = self.active_runtime_id()
         if runtime_id is not None:
-            self.app.show_report(runtime_id)
+            self.app.toggle_report(runtime_id)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""

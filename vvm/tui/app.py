@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -407,12 +408,18 @@ class VvmApp(App):
             snapshot = None
         main.refresh_all(snapshot)
         for runtime in list(self.sessions.values()):
-            if (
-                runtime.report is None
-                and not runtime.finishing
-                and runtime.session.started
-                and runtime.session.poll() is not None
-            ):
+            session = runtime.session
+            code = session.poll() if session.started else None
+            if code is None:
+                continue
+            if runtime.stopped_at is None:
+                runtime.stopped_at = time.monotonic()
+            if runtime.report is None and not runtime.finishing:
+                # Murió sola: se avisa con el código antes de generar el informe.
+                self.notify(
+                    f"{runtime.label} ({runtime.id}) terminó con código {code}",
+                    severity="warning" if code else "information",
+                )
                 self._begin_finish(
                     runtime, wipe=runtime.wipe, stop=False, remove=False
                 )
@@ -521,6 +528,8 @@ class VvmApp(App):
         runtime.finishing = False
         runtime.report = report
         runtime.state = "terminada"
+        if runtime.stopped_at is None:
+            runtime.stopped_at = time.monotonic()
         self.last_report = report
         self.last_reports[runtime.id] = report
         tab = self._tab(runtime)
@@ -607,14 +616,14 @@ class VvmApp(App):
         runtime.wipe = not runtime.wipe
         return runtime.wipe
 
-    def show_report(self, runtime_id: str) -> None:
+    def toggle_report(self, runtime_id: str) -> None:
         runtime = self.sessions.get(runtime_id)
         if runtime is None or runtime.report is None:
             self.notify("Esta VM todavía no tiene informe", severity="warning")
             return
         tab = self._tab(runtime)
         if tab is not None:
-            tab.show_report(runtime.report)
+            tab.toggle_report()
 
     # -- cierre total -----------------------------------------------------
 
