@@ -19,7 +19,7 @@ pytest.importorskip("textual")
 pytest.importorskip("pyte")
 
 from textual.containers import VerticalScroll  # noqa: E402
-from textual.widgets import Button, DataTable, Input, Select, Static, Tabs  # noqa: E402
+from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
 from vvm import cli, host_check, net_host, profiles, vm  # noqa: E402
@@ -859,6 +859,102 @@ def test_las_pestanas_se_distinguen_y_la_terminada_se_atenua(
                 assert button.has_class("finished")
 
                 await _close_active_and_wait(pilot, app)
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_el_perfil_por_defecto_se_ve_y_se_cambia_desde_el_formulario(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _two_profiles_file(tmp_path)  # default = "uno"
+    app = VvmApp(
+        profiles_path=target, qemu="/bin/true", refresh_interval=0.5
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            assert "★" in app.export_text()
+            assert "★ por defecto: uno" in app.export_text()
+
+            # el cursor está en «uno»; subimos a «dos» y lo editamos
+            await pilot.press("up")
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            casilla = app.screen.query_one("#profile-default", Checkbox)
+            assert casilla.value is False
+            casilla.value = True
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            assert "★ por defecto: dos" in app.export_text()
+            await pilot.press("q")
+
+    asyncio.run(run())
+    assert profiles.load_profiles(target).default == "dos"
+
+
+def test_el_formulario_atenua_los_campos_que_no_aplican(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    app = VvmApp(
+        profiles_path=_profiles_file(tmp_path),
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            kernel = app.screen.query_one("#profile-kernel", Input)
+            image = app.screen.query_one("#profile-image", Input)
+            # La fuente por defecto es ISO: kernel/initrd no aplican.
+            assert image.disabled is False
+            assert kernel.disabled is True
+            app.screen.query_one("#profile-source", Select).value = "kernel"
+            await pilot.pause()
+            assert image.disabled is True
+            assert kernel.disabled is False
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def test_el_selector_marca_los_perfiles_en_marcha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                await pilot.press("n")
+                await pilot.pause()
+                assert isinstance(app.screen, ProfilePickerScreen)
+                texto = app.screen.query_one("#picker-sub").render()
+                assert "min ya tiene 1 en marcha" in str(texto)
+                tabla = app.screen.query_one("#picker-table", DataTable)
+                columnas = [str(col.label) for col in tabla.columns.values()]
+                assert "EN MARCHA" in columnas
+                await pilot.press("escape")
+                await pilot.pause()
                 await _close_active_and_wait(pilot, app)
                 await _quit_profiles(pilot, app)
 

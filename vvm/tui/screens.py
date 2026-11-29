@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textual.app import ComposeResult
@@ -55,24 +55,37 @@ def _split_values(text: str) -> tuple[str, ...]:
     return tuple(part for part in text.replace(",", " ").split() if part)
 
 
-def fill_profile_table(table: DataTable, profiles_file: profiles.Profiles) -> list[str]:
+def fill_profile_table(
+    table: DataTable,
+    profiles_file: profiles.Profiles,
+    *,
+    running: Mapping[str, int] | None = None,
+) -> list[str]:
     """Rellena la tabla de perfiles y devuelve los nombres en el orden de filas.
 
     La usan la pantalla completa de perfiles y el selector en superposición, para
-    que las dos enseñen exactamente las mismas columnas y el mismo orden.
+    que las dos enseñen las mismas columnas y el mismo orden. El perfil por
+    defecto se marca con ★ en el nombre; `running` añade la columna EN MARCHA
+    (solo el selector, que puede abrirse con VMs vivas).
     """
     names = sorted(profiles_file.profiles)
-    table.add_columns("NOMBRE", "FUENTE", "RAM", "DISCO", "WIPE")
+    columns = ["NOMBRE", "FUENTE", "RAM", "DISCO", "WIPE"]
+    if running is not None:
+        columns.append("EN MARCHA")
+    table.add_columns(*columns)
     for name in names:
         profile = profiles_file.profiles[name]
-        table.add_row(
-            profile.name,
+        row = [
+            f"{profile.name} ★" if profiles_file.default == name else profile.name,
             profile.source,
             f"{profile.mem_mb} MB",
             f"{profile.disk_mb} MB",
             "sí" if profile.wipe else "no",
-            key=name,
-        )
+        ]
+        if running is not None:
+            count = running.get(name, 0)
+            row.append(str(count) if count else "")
+        table.add_row(*row, key=name)
     return names
 
 
@@ -119,6 +132,8 @@ class ProfilesScreen(Screen):
             table.focus()
 
         message = f"Fichero: {self.profiles_file.path}"
+        if self.profiles_file.default in self.names:
+            message += f" · ★ por defecto: {self.profiles_file.default}"
         if not self.names:
             message += "\nNo hay perfiles todavía. Pulsa n para crear el primero."
         if self.warning:
@@ -274,7 +289,7 @@ class ProfileFormScreen(Screen):
                 placeholder="dhcp o 10.9.9.10/24",
                 id="profile-guest-ip",
             )
-            yield Label("Log serie (solo CLI)")
+            yield Label("Log serie (solo CLI; la TUI no lo usa)")
             yield Input(
                 value=editing.serial_log or "" if editing else "",
                 placeholder="~/vvm-logs/serie.log",
@@ -290,13 +305,38 @@ class ProfileFormScreen(Screen):
                 value=bool(editing.wipe) if editing else False,
                 id="profile-wipe",
             )
+            yield Checkbox(
+                "Perfil por defecto (el que abre el selector)",
+                value=(
+                    (editing is not None and self.profiles_file.default == editing.name)
+                    or (editing is None and self.profiles_file.default is None)
+                ),
+                id="profile-default",
+            )
         yield Static("", id="form-error")
         with Horizontal(id="form-buttons"):
             yield Button("Guardar", id="save", variant="primary")
             yield Button("Cancelar", id="cancel")
         yield Footer()
 
+    def _apply_source(self) -> None:
+        """Atenúa los campos que no aplican a la fuente elegida."""
+        iso = str(self.query_one("#profile-source", Select).value) == "iso"
+        for selector in (
+            "#profile-kernel",
+            "#profile-initrd",
+            "#profile-guest-ip",
+            "#profile-headless",
+        ):
+            self.query_one(selector).disabled = iso
+        self.query_one("#profile-image", Input).disabled = not iso
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "profile-source":
+            self._apply_source()
+
     def on_mount(self) -> None:
+        self._apply_source()
         name = self.query_one("#profile-name", Input)
         if name.disabled:
             self.query_one("#profile-source", Select).focus()
@@ -387,6 +427,7 @@ class ProfileFormScreen(Screen):
         self.query_one("#form-error", Static).update(f"Error: {message}")
 
     def action_save(self) -> None:
+        want_default = self.query_one("#profile-default", Checkbox).value
         try:
             profile = self._build_profile()
             if self.editing is None:
@@ -396,6 +437,14 @@ class ProfileFormScreen(Screen):
                     self.profiles_file.path, profile
                 )
         except (ValueError, OSError, profiles.ProfilesError) as exc:
+            self._show_error(str(exc))
+            return
+        try:
+            if want_default and saved.default != profile.name:
+                saved = profiles.set_default(saved.path, profile.name)
+            elif not want_default and saved.default == profile.name:
+                saved = profiles.set_default(saved.path, None)
+        except (OSError, profiles.ProfilesError) as exc:
             self._show_error(str(exc))
             return
         self.app.show_profiles(profiles_file=saved, selected=profile.name)
@@ -505,32 +554,41 @@ class ProfilePickerScreen(ModalScreen["PickedProfile | None"]):
         profiles_file: profiles.Profiles,
         *,
         selected: str | None = None,
-        running: int = 0,
+        running: Mapping[str, int] | None = None,
     ) -> None:
         super().__init__()
         self.profiles_file = profiles_file
         self.selected = selected
-        self.running = running
+        self.running: Mapping[str, int] = running or {}
         self.names: list[str] = []
+        total = sum(self.running.values())
+        subtitle = (
+            f"{total} VM(s) en marcha, siguen a la vista"
+            if total
+            else "No hay VMs vivas"
+        )
+        if selected and self.running.get(selected):
+            subtitle += (
+                f" · {selected} ya tiene {self.running[selected]} en marcha"
+            )
+        self.subtitle = subtitle
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker-box"):
             yield Static("Arrancar una VM", id="picker-title")
-            yield Static(
-                f"{self.running} VM(s) en marcha, siguen a la vista"
-                if self.running
-                else "No hay VMs vivas",
-                id="picker-sub",
-            )
+            yield Static(self.subtitle, id="picker-sub")
             yield DataTable(id="picker-table", cursor_type="row", zebra_stripes=True)
             yield Static(
-                "enter: arrancar · p: gestionar perfiles · esc: volver",
+                "enter: arrancar · p: gestionar perfiles · esc: volver · "
+                "★ perfil por defecto",
                 id="picker-hint",
             )
 
     def on_mount(self) -> None:
         table = self.query_one("#picker-table", DataTable)
-        self.names = fill_profile_table(table, self.profiles_file)
+        self.names = fill_profile_table(
+            table, self.profiles_file, running=self.running
+        )
         if self.selected in self.names:
             table.move_cursor(row=self.names.index(self.selected))
         if self.names:

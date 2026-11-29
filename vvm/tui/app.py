@@ -760,11 +760,15 @@ class VvmApp(App):
         """Selector en superposición: arrancar otra VM sin perder las pestañas."""
         if self.profiles_file is None:
             return
+        running: dict[str, int] = {}
+        for runtime in self.sessions.values():
+            if runtime.session.running:
+                running[runtime.label] = running.get(runtime.label, 0) + 1
         self.push_screen(
             ProfilePickerScreen(
                 self.profiles_file,
                 selected=self.requested_profile or self.profiles_file.default,
-                running=len(self.sessions),
+                running=running,
             ),
             self._on_profile_picked,
         )

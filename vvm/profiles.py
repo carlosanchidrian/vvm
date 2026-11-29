@@ -541,6 +541,20 @@ def add_profile(
     return Profiles(path=target, profiles=updated, default=default)
 
 
+def set_default(path: Path | str, name: str | None) -> Profiles:
+    """Fija o quita el perfil por defecto conservando el resto del TOML byte a byte."""
+    target = Path(path).expanduser()
+    original = _read_text(target)
+    loaded = load_profiles(target)
+    if name is not None and name not in loaded.profiles:
+        raise ProfilesError(f"no existe el perfil {name!r} en {target}")
+    if name == loaded.default:
+        return loaded
+    text = _set_default(original, name)
+    _atomic_write(target, text)
+    return Profiles(path=target, profiles=dict(loaded.profiles), default=name)
+
+
 def update_profile(
     path: Path | str,
     profile: Profile,

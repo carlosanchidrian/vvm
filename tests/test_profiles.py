@@ -1262,3 +1262,42 @@ def test_round_trip_no_escribe_la_red_por_defecto(tmp_path: Path):
     assert "guest_ip" not in text
     assert saved.get("lab").net == ()
 
+
+
+def test_set_default_cambia_y_quita_el_perfil_sin_tocar_comentarios(
+    tmp_path: Path,
+):
+    path = _write_profiles(
+        tmp_path,
+        """# cabecera del fichero
+default = "uno"
+
+# bloque de uno
+[profiles.uno]
+kernel = "/k"
+initrd = "/i"
+mem_mb = 256
+disk_mb = 8
+
+# bloque de dos
+[profiles.dos]
+kernel = "/k"
+initrd = "/i"
+mem_mb = 256
+disk_mb = 8
+""",
+    )
+
+    saved = profiles.set_default(path, "dos")
+    assert saved.default == "dos"
+    text = path.read_text(encoding="utf-8")
+    assert "# cabecera del fichero" in text
+    assert "# bloque de uno" in text and "# bloque de dos" in text
+    assert profiles.load_profiles(path).default == "dos"
+
+    quitado = profiles.set_default(path, None)
+    assert quitado.default is None
+    assert "default = " not in path.read_text(encoding="utf-8")
+
+    with pytest.raises(profiles.ProfilesError):
+        profiles.set_default(path, "no-existe")
