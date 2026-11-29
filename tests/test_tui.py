@@ -1161,6 +1161,17 @@ def test_cierre_total_pide_confirmacion_y_no_cierra_al_abrirla(
                     runtime.report is None for runtime in app.sessions.values()
                 )
 
+                # Enter con Cancelar enfocado cancela: el foco decide.
+                await pilot.press("enter")
+                await pilot.pause(0.5)
+                assert isinstance(app.screen, MainScreen)
+                assert all(session.running for session in sessions_seen)
+
+                # Tabular al botón rojo y confirmar sí cierra todo.
+                await pilot.click("#close-all")
+                await pilot.pause()
+                assert isinstance(app.screen, CloseAllScreen)
+                await pilot.press("tab")
                 await pilot.press("enter")
                 await pilot.pause(1.0)
                 assert app.return_code == 0
@@ -1321,6 +1332,7 @@ def test_home_y_cierre_total_en_la_barra_superior(
                     lambda: isinstance(app.screen, CloseAllScreen),
                     "Ctrl-Q no abrió la confirmación",
                 )
+                await pilot.press("tab")
                 await pilot.press("enter")
                 await _wait_state(
                     pilot,

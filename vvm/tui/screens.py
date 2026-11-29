@@ -1049,7 +1049,7 @@ class MainScreen(Screen):
 
 
 class ConfirmCloseVmScreen(ModalScreen[bool]):
-    """Confirmación de una tecla antes de cerrar una VM que sigue viva.
+    """Confirmación antes de cerrar una VM que sigue viva.
 
     No hay binding de `enter`: lo recibe el botón enfocado, que al abrirse es
     Cancelar. Cerrar exige tabular al botón rojo, igual que al borrar un perfil.
@@ -1082,9 +1082,6 @@ class ConfirmCloseVmScreen(ModalScreen[bool]):
 
     def on_mount(self) -> None:
         self.query_one("#cancel-vm", Button).focus()
-
-    def action_confirm(self) -> None:
-        self.dismiss(True)
 
     def action_cancel(self) -> None:
         self.dismiss(False)
@@ -1157,10 +1154,13 @@ class LaunchingScreen(ModalScreen[None]):
 
 
 class CloseAllScreen(ModalScreen[bool]):
-    """Confirmación de una tecla para cerrar todas las VM con wipe."""
+    """Confirmación antes de cerrar todas las VM con wipe.
+
+    Como el resto de acciones destructivas, Enter respeta el foco: al abrirse
+    está en Cancelar, así que el wipe exige tabular al botón rojo.
+    """
 
     BINDINGS = [
-        Binding("enter", "confirm", "Confirmar", priority=True),
         ("escape", "cancel", "Cancelar"),
     ]
 
@@ -1189,9 +1189,6 @@ class CloseAllScreen(ModalScreen[bool]):
 
     def on_mount(self) -> None:
         self.query_one("#cancel-all", Button).focus()
-
-    def action_confirm(self) -> None:
-        self.dismiss(True)
 
     def action_cancel(self) -> None:
         self.dismiss(False)
