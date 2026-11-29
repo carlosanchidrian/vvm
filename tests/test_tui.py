@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from contextlib import asynccontextmanager
 import signal
 import subprocess
@@ -18,7 +19,7 @@ pytest.importorskip("textual")
 pytest.importorskip("pyte")
 
 from textual.containers import VerticalScroll  # noqa: E402
-from textual.widgets import Button, DataTable, Input, Select, Tabs  # noqa: E402
+from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static, Tabs  # noqa: E402
 
 import vvm.tui.app as tui_app  # noqa: E402
 from vvm import cli, host_check, net_host, profiles, vm  # noqa: E402
@@ -27,18 +28,18 @@ from vvm.tui.app import VvmApp  # noqa: E402
 from vvm.tui.screens import (
     ProfilePickerScreen,  # noqa: E402
     CloseAllScreen,
+    ConfirmCloseVmScreen,
     DeleteProfileScreen,
+    LaunchingScreen,
     MainScreen,
     PreCheckScreen,
     ProfileFormScreen,
     ProfilesScreen,
     ReportScreen,
-    VmMenuScreen,
 )
 from vvm.tui.widgets import (  # noqa: E402
     ConsoleView,
     SessionPanel,
-    copy_selected_text,
 )
 
 SWAPS_HEADER = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
@@ -297,11 +298,31 @@ async def _wait_state(
         await pilot.pause(0.05)
 
 
+async def _confirm_close_vm(pilot) -> bool:
+    """Acepta la confirmación de cierre si la VM estaba viva.
+
+    El modal abre con Cancelar enfocado: hay que tabular al botón rojo.
+    """
+    if isinstance(pilot.app.screen, ConfirmCloseVmScreen):
+        await pilot.press("tab")
+        await pilot.press("enter")
+        await pilot.pause()
+        return True
+    return False
+
+
 async def _close_active_and_wait(pilot, app: VvmApp, timeout: float = 8.0) -> None:
-    """Cierra la VM activa desde el menú y deja tiempo al cierre."""
-    await pilot.press("ctrl+g")
-    await pilot.pause()
+    """Cierra la VM activa con q, saliendo antes de la captura si hace falta."""
+    runtime_id = app.main_screen.active_runtime_id() if app.main_screen else None
+    tab = app.main_screen.tab_for(runtime_id) if runtime_id else None
+    if tab is not None:
+        view = tab.query_one(ConsoleView)
+        if view.capture:
+            await pilot.press("ctrl+g")
+            await pilot.pause()
     await pilot.press("q")
+    await pilot.pause()
+    await _confirm_close_vm(pilot)
     await pilot.pause(1.0)
     deadline = time.monotonic() + timeout
     while app.workers:
@@ -431,9 +452,6 @@ def test_s_para_el_fake_y_deja_el_informe_en_la_pestana(
                 await _wait_sessions(pilot, app, 1)
                 pids = _wait_lines(marker, 1)
                 runtime_id = next(iter(app.sessions))
-                await pilot.press("ctrl+g")
-                await pilot.pause()
-                assert isinstance(app.screen, VmMenuScreen)
                 await pilot.press("s")
                 await _wait_finished(pilot, app, runtime_id)
                 assert isinstance(app.screen, MainScreen)
@@ -479,9 +497,9 @@ def test_dos_vms_pestanas_y_cierre_granular(
                     tab = app.main_screen.tab_for(runtime_id)
                     assert tab is not None and tab.symbol == "●"
 
-                await pilot.press("ctrl+g")
-                await pilot.pause()
                 await pilot.press("q")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await pilot.pause(0.6)
 
                 assert isinstance(app.screen, MainScreen)
@@ -526,6 +544,8 @@ def test_q_sin_captura_cierra_solo_la_vm_activa(
                 second_session = app.sessions[second_id].session
 
                 await pilot.press("q")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await pilot.pause(0.6)
 
                 assert isinstance(app.screen, MainScreen)
@@ -542,12 +562,488 @@ def test_q_sin_captura_cierra_solo_la_vm_activa(
         _kill_marked_children(marker)
 
 
+def test_el_arranque_con_imagen_no_congela_la_tui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Copiar el ISO a RAM va en un hilo: la TUI sigue pintando y acepta esc."""
+    iso = tmp_path / "live.iso"
+    iso.write_bytes(b"\0" * 1024)
+    path = tmp_path / "profiles.toml"
+    path.write_text(
+        f'default = "live"\n\n[profiles.live]\nimage = "{iso}"\nmem_mb = 256\n',
+        encoding="utf-8",
+    )
+    ticks: list[int] = []
+
+    def slow_image_fd(path, *, should_stop=None, progress=None):
+        fd = os.memfd_create("fake-iso")
+        for step in range(1, 21):
+            if should_stop is not None and should_stop():
+                os.close(fd)
+                raise InterruptedError("copia abortada")
+            if progress is not None:
+                progress(step * 512, 10 * 1024)
+            time.sleep(0.05)
+        return fd
+
+    monkeypatch.setattr(
+        "vvm.session.images.create_image_fd", slow_image_fd
+    )
+    app = VvmApp(
+        profiles_path=path,
+        qemu=str(_fake_qemu(tmp_path, "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")),
+        refresh_interval=0.2,
+    )
+
+    async def run() -> None:
+        async with _running_app(app) as pilot:
+            app.set_interval(0.02, lambda: ticks.append(1))
+            await pilot.pause()
+            await pilot.press("enter")  # pre-chequeo
+            await pilot.pause()
+            await pilot.press("enter")  # arrancar: copia lenta en un hilo
+            await _wait_state(
+                pilot,
+                lambda: isinstance(app.screen, LaunchingScreen),
+                "no apareció la pantalla de arranque",
+            )
+            ticks_al_arrancar = len(ticks)
+            await pilot.pause(0.2)
+            # La interfaz sigue viva y el avance se pinta mientras copia.
+            assert len(ticks) > ticks_al_arrancar
+            status = str(
+                app.screen.query_one("#launch-status").render()
+            )
+            assert "Copiando" in status and "%" in status
+            await _wait_sessions(pilot, app, 1)
+            await _wait_state(
+                pilot,
+                lambda: isinstance(app.screen, MainScreen),
+                "el centro de control no sustituyó al pre-chequeo",
+            )
+
+    asyncio.run(run())
+
+
+def test_la_copia_del_iso_se_puede_cancelar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    iso = tmp_path / "live.iso"
+    iso.write_bytes(b"\0" * 1024)
+    path = tmp_path / "profiles.toml"
+    path.write_text(
+        f'default = "live"\n\n[profiles.live]\nimage = "{iso}"\nmem_mb = 256\n',
+        encoding="utf-8",
+    )
+    avisos: list[str] = []
+
+    def slow_image_fd(path, *, should_stop=None, progress=None):
+        fd = os.memfd_create("fake-iso")
+        for step in range(100):
+            if should_stop is not None and should_stop():
+                os.close(fd)
+                raise InterruptedError("copia abortada a propósito")
+            time.sleep(0.02)
+        return fd
+
+    monkeypatch.setattr(
+        "vvm.session.images.create_image_fd", slow_image_fd
+    )
+    app = VvmApp(
+        profiles_path=path,
+        qemu=str(_fake_qemu(tmp_path, "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n")),
+        refresh_interval=0.2,
+    )
+    original = app.notify
+    app.notify = lambda message, **kwargs: avisos.append(str(message)) or original(message, **kwargs)  # type: ignore[method-assign]
+
+    async def run() -> None:
+        async with _running_app(app) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, LaunchingScreen)
+            await pilot.press("escape")
+            deadline = time.monotonic() + 8
+            while app.workers and time.monotonic() < deadline:
+                await pilot.pause(0.05)
+            assert not app.sessions
+            assert isinstance(app.screen, PreCheckScreen)
+            assert any("interrumpido" in aviso.lower() for aviso in avisos)
+
+    asyncio.run(run())
+
+
+def test_cerrar_una_vm_viva_pide_confirmacion_y_una_terminada_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+
+                # Cancelar deja la VM viva y la pestaña en su sitio.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no pidió confirmación con la VM viva",
+                )
+                await pilot.press("escape")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, MainScreen),
+                    "escape no canceló el cierre",
+                )
+                assert runtime_id in app.sessions
+                assert app.sessions[runtime_id].session.running
+
+                # Enter con Cancelar enfocado tampoco cierra: el foco decide.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no volvió a pedir confirmación",
+                )
+                await pilot.press("enter")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, MainScreen),
+                    "enter con Cancelar enfocado cerró la VM",
+                )
+                assert runtime_id in app.sessions
+                assert app.sessions[runtime_id].session.running
+
+                # Tabular al botón rojo y confirmar sí cierra.
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ConfirmCloseVmScreen),
+                    "q no pidió confirmación por tercera vez",
+                )
+                await pilot.press("tab")
+                await pilot.press("enter")
+                await _wait_state(
+                    pilot,
+                    lambda: not app.sessions,
+                    "el cierre confirmado no retiró la VM",
+                )
+
+                # Una VM terminada se cierra sin preguntar.
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                second = next(iter(app.sessions))
+                await pilot.press("s")
+                await _wait_finished(pilot, app, second)
+                assert isinstance(app.screen, MainScreen)
+                await pilot.press("q")
+                await _wait_state(
+                    pilot,
+                    lambda: isinstance(app.screen, ProfilesScreen),
+                    "la pestaña terminada no se cerró sin confirmación",
+                )
+
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_r_alterna_consola_e_informe_y_el_tiempo_se_congela(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                tab = await _wait_tab(pilot, app, runtime_id)
+                await pilot.press("s")
+                await _wait_finished(pilot, app, runtime_id)
+
+                console = tab.query_one(ConsoleView)
+                scroll = tab.query_one(".session-report", VerticalScroll)
+                assert console.display is False and scroll.display is True
+
+                header = tab.query_one(f"#session-header-{runtime_id}", Static)
+                primero = str(header.render())
+                await pilot.pause(1.2)
+                segundo = str(header.render())
+                assert "terminada" in primero and "PID —" in primero
+                # El tiempo no sigue corriendo con la VM parada.
+                assert re.search(r"\d+\.\d s", primero).group() == re.search(
+                    r"\d+\.\d s", segundo
+                ).group()
+
+                await pilot.press("r")
+                await pilot.pause()
+                assert console.display is True and scroll.display is False
+                await pilot.press("r")
+                await pilot.pause()
+                assert console.display is False and scroll.display is True
+
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_una_vm_que_muere_sola_avisa_con_el_codigo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _fake_qemu(tmp_path, "echo $$ >> %s\nexit 7\n" % marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    avisos: list[str] = []
+    original = app.notify
+    app.notify = lambda message, **kwargs: avisos.append(str(message)) or original(message, **kwargs)  # type: ignore[method-assign]
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                await _wait_finished(pilot, app, runtime_id)
+                assert any(
+                    "terminó con código 7" in aviso for aviso in avisos
+                )
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_las_pestanas_se_distinguen_y_la_terminada_se_atenua(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=_two_profiles_file(tmp_path),
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                # Otra VM del MISMO perfil (el selector abre en el default).
+                await pilot.press("n")
+                await pilot.pause()
+                assert isinstance(app.screen, ProfilePickerScreen)
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, PreCheckScreen)
+                await pilot.press("enter")
+                await _wait_sessions(pilot, app, 2)
+
+                labels = [
+                    str(
+                        app.main_screen.query_one(f"#tabbtn-{rid}", Button).label
+                    )
+                    for rid in app.main_screen.pane_order
+                ]
+                assert len(set(labels)) == 2
+                assert all(label.startswith("uno · ") for label in labels), labels
+
+                active = app.main_screen.active_runtime_id()
+                await pilot.press("s")
+                await _wait_finished(pilot, app, active)
+                button = app.main_screen.query_one(
+                    f"#tabbtn-{active}", Button
+                )
+                assert button.has_class("finished")
+
+                await _close_active_and_wait(pilot, app)
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_el_perfil_por_defecto_se_ve_y_se_cambia_desde_el_formulario(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    target = _two_profiles_file(tmp_path)  # default = "uno"
+    app = VvmApp(
+        profiles_path=target, qemu="/bin/true", refresh_interval=0.5
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            assert "★" in app.export_text()
+            assert "★ por defecto: uno" in app.export_text()
+
+            # el cursor está en «uno»; subimos a «dos» y lo editamos
+            await pilot.press("up")
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            casilla = app.screen.query_one("#profile-default", Checkbox)
+            assert casilla.value is False
+            casilla.value = True
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            assert "★ por defecto: dos" in app.export_text()
+            await pilot.press("q")
+
+    asyncio.run(run())
+    assert profiles.load_profiles(target).default == "dos"
+
+
+def test_el_formulario_atenua_los_campos_que_no_aplican(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    app = VvmApp(
+        profiles_path=_profiles_file(tmp_path),
+        qemu="/bin/true",
+        refresh_interval=0.5,
+    )
+
+    async def run() -> None:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileFormScreen)
+            kernel = app.screen.query_one("#profile-kernel", Input)
+            image = app.screen.query_one("#profile-image", Input)
+            # La fuente por defecto es ISO: kernel/initrd no aplican.
+            assert image.disabled is False
+            assert kernel.disabled is True
+            app.screen.query_one("#profile-source", Select).value = "kernel"
+            await pilot.pause()
+            assert image.disabled is True
+            assert kernel.disabled is False
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.press("q")
+
+    asyncio.run(run())
+
+
+def test_el_selector_marca_los_perfiles_en_marcha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                await pilot.press("n")
+                await pilot.pause()
+                assert isinstance(app.screen, ProfilePickerScreen)
+                texto = app.screen.query_one("#picker-sub").render()
+                assert "min ya tiene 1 en marcha" in str(texto)
+                tabla = app.screen.query_one("#picker-table", DataTable)
+                columnas = [str(col.label) for col in tabla.columns.values()]
+                assert "EN MARCHA" in columnas
+                await pilot.press("escape")
+                await pilot.pause()
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_ctrl_g_alterna_la_captura_y_las_teclas_actuan_sobre_la_vm_activa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Ctrl-G ya no abre un menú: entra y sale de la consola; s/w/r la gobiernan."""
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                runtime_id = next(iter(app.sessions))
+                tab = await _wait_tab(pilot, app, runtime_id)
+                view = tab.query_one(ConsoleView)
+                assert view.capture is False
+
+                await pilot.press("ctrl+g")
+                await _wait_state(
+                    pilot, lambda: view.capture, "Ctrl-G no activó la captura"
+                )
+                assert view.border_title == "CAPTURA — Ctrl-G salir"
+
+                await pilot.press("ctrl+g")
+                await _wait_state(
+                    pilot, lambda: not view.capture, "Ctrl-G no salió de la captura"
+                )
+                assert view.border_title == "Consola serie"
+
+                # Sin captura, w cambia el wipe de la VM activa y s la para.
+                assert app.sessions[runtime_id].wipe is False
+                await pilot.press("w")
+                await pilot.pause()
+                assert app.sessions[runtime_id].wipe is True
+
+                await pilot.press("s")
+                await _wait_finished(pilot, app, runtime_id)
+                assert tab.symbol == "○"
+                assert app.sessions[runtime_id].report is not None
+
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_captura_envia_teclas_al_guest_y_ctrl_q_sigue_disponible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):
     marker = tmp_path / "qemu.pid"
     qemu = _looping_qemu(tmp_path, marker)
     created: list[object] = []
+    copiado: list[str] = []
+    monkeypatch.setattr(
+        "vvm.clipboard.copy", lambda text: copiado.append(text) or "wl-copy"
+    )
 
     class FakeConsole:
         def __init__(self, path: str) -> None:
@@ -612,6 +1108,8 @@ def test_captura_envia_teclas_al_guest_y_ctrl_q_sigue_disponible(
 
                 fake = created[0]
                 assert fake.sent == [b"q", b"\x03", b"s"]
+                # Ctrl-C con captura es del guest: no toca el portapapeles.
+                assert copiado == []
 
                 await pilot.press("ctrl+q")
                 await pilot.pause()
@@ -663,6 +1161,17 @@ def test_cierre_total_pide_confirmacion_y_no_cierra_al_abrirla(
                     runtime.report is None for runtime in app.sessions.values()
                 )
 
+                # Enter con Cancelar enfocado cancela: el foco decide.
+                await pilot.press("enter")
+                await pilot.pause(0.5)
+                assert isinstance(app.screen, MainScreen)
+                assert all(session.running for session in sessions_seen)
+
+                # Tabular al botón rojo y confirmar sí cierra todo.
+                await pilot.click("#close-all")
+                await pilot.pause()
+                assert isinstance(app.screen, CloseAllScreen)
+                await pilot.press("tab")
                 await pilot.press("enter")
                 await pilot.pause(1.0)
                 assert app.return_code == 0
@@ -823,6 +1332,7 @@ def test_home_y_cierre_total_en_la_barra_superior(
                     lambda: isinstance(app.screen, CloseAllScreen),
                     "Ctrl-Q no abrió la confirmación",
                 )
+                await pilot.press("tab")
                 await pilot.press("enter")
                 await _wait_state(
                     pilot,
@@ -843,10 +1353,55 @@ def test_el_boton_de_cierre_total_esta_anclado_a_la_derecha():
     assert "#topbar #home {" in css
     home = css.split("#topbar #home {", 1)[1].split("}", 1)[0]
     assert "dock: left" in home
-    assert "#3b82f6" in home
+    assert "#3b82f6" not in home
+    assert "$foreground" in home
+    assert "width: 5" in home
     assert "$error-darken-1" in block
     strip = css.split("#tabstrip {", 1)[1].split("}", 1)[0]
     assert "margin-top: 1" in strip
+    assert "HeaderIcon {" in css
+    icon = css.split("HeaderIcon {", 1)[1].split("}", 1)[0]
+    assert "display: none" in icon
+
+
+def test_el_boton_de_inicio_no_se_confunde_con_la_barra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """El glifo era azul sobre azul (1,23:1) y de 3 celdas: se mide, no se mira."""
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                bar = app.main_screen.query_one("#topbar")
+                home = app.main_screen.query_one("#home", Button)
+                assert home.size.width == 5
+                assert home.styles.background != bar.styles.background
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
+def test_el_header_de_perfiles_no_pinta_el_icono_muerto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, ProfilesScreen)
+            icon = app.screen.query_one("HeaderIcon")
+            assert icon.disabled is True
+            assert icon.display is False
+
+    asyncio.run(run())
 
 
 def test_tui_sin_tty_sale_2(
@@ -1359,7 +1914,7 @@ def test_borrar_el_default_reasigna_el_siguiente(
             await pilot.press("d")
             await pilot.pause()
             assert isinstance(app.screen, DeleteProfileScreen)
-            await pilot.press("s")
+            await pilot.click("#delete-yes")
             await pilot.pause()
             assert isinstance(app.screen, ProfilesScreen)
             assert "min" not in app.export_text()
@@ -1403,8 +1958,6 @@ def test_la_sesion_respeta_el_wipe_del_perfil(
                 await _start_first(pilot)
                 await _wait_sessions(pilot, app, 1)
                 runtime_id = next(iter(app.sessions))
-                await pilot.press("ctrl+g")
-                await pilot.pause()
                 await pilot.press("s")
                 await _wait_finished(pilot, app, runtime_id)
                 assert app.sessions[runtime_id].wipe is True
@@ -1495,7 +2048,7 @@ def test_la_pista_de_teclas_no_repite_el_footer_y_se_oculta_al_capturar(
                 tab = app.main_screen.active_tab()
                 pista = tab.query_one(".console-hint")
                 assert pista.display is True
-                assert "enter: consola" in str(pista.render())
+                assert "enter o Ctrl-G: consola" in str(pista.render())
                 # ni el `q` ni el cierre total se repiten: los lleva el footer
                 assert "cerrar" not in str(pista.render()).lower()
 
@@ -1563,6 +2116,8 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
 
                 # la ✕ de la pestaña NO activa se lleva solo esa VM
                 await pilot.click(f"#tabclose-{segundo}")
+                await pilot.pause()
+                await _confirm_close_vm(pilot)
                 await _wait_state(
                     pilot,
                     lambda: segundo not in app.sessions,
@@ -1582,6 +2137,39 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
         asyncio.run(run())
     finally:
         _kill_marked_children(marker)
+
+def test_la_barra_no_tiene_estado_vacio_ni_pistas_falsas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                home = app.main_screen.query_one("#home", Button)
+                assert "Elegir perfil para arrancar otra VM" in str(
+                    home.tooltip
+                )
+                # el estado «sin VMs» era inalcanzable: ya no existe
+                assert not app.main_screen.query("#empty-state")
+                # el informe guardado no pisa al anterior
+                nombre = app.report_path().name
+                assert nombre.startswith("last-report-") and nombre.endswith(
+                    ".txt"
+                )
+                assert nombre != "last-report.txt"
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
 
 def test_sin_paleta_de_comandos():
     """La paleta de Textual solo ofrece tema/salir/teclas/captura: no va en VVM."""
@@ -1633,34 +2221,41 @@ def test_console_view_pega_en_el_guest_solo_en_captura():
     assert console.sent == [b"echo hola\r"]
 
 
-def test_copy_selected_text_copia_la_seleccion(monkeypatch):
-    class FakeScreen:
-        def __init__(self, text):
-            self.text = text
-
-        def get_selected_text(self):
-            return self.text
-
-    class FakeApp:
-        def __init__(self, text):
-            self.screen = FakeScreen(text)
-            self.copied = []
-
-        def copy_to_clipboard(self, text):
-            self.copied.append(text)
-
-    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
-    app = FakeApp("hola")
-    message = copy_selected_text(app)
-    assert message is not None and "OSC 52" in message
-    assert app.copied == ["hola"]
+def test_copy_to_clipboard_prefiere_wl_copy_y_lo_dice(monkeypatch):
+    app = VvmApp(profiles_path=Path("/no/existe/profiles.toml"))
+    mensajes: list[str] = []
+    app.notify = lambda message, **kwargs: mensajes.append(message)  # type: ignore[method-assign]
 
     monkeypatch.setattr("vvm.clipboard.copy", lambda text: "wl-copy")
-    con_backend = FakeApp("hola")
-    message = copy_selected_text(con_backend)
-    assert message is not None and "wl-copy" in message
-    assert con_backend.copied == []
+    app.copy_to_clipboard("hola")
+    assert app.clipboard == "hola"
+    assert mensajes[-1] == "Copiado al portapapeles (wl-copy)"
 
-    vacia = FakeApp(None)
-    assert copy_selected_text(vacia) is None
-    assert vacia.copied == []
+    monkeypatch.setattr("vvm.clipboard.copy", lambda text: None)
+    app.copy_to_clipboard("adiós")
+    assert app.clipboard == "adiós"
+    assert "OSC 52" in mensajes[-1]
+
+
+def test_ctrl_c_copia_la_seleccion_en_cualquier_pantalla(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Antes el Ctrl-C de la app tapaba el copiar de Textual fuera de MainScreen."""
+    copiado: list[str] = []
+    monkeypatch.setattr(
+        "vvm.clipboard.copy", lambda text: copiado.append(text) or "wl-copy"
+    )
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            await app.push_screen(ReportScreen("INFORME\nlinea 2\n"))
+            await pilot.pause()
+            assert isinstance(app.screen, ReportScreen)
+            app.screen.get_selected_text = lambda: "linea 2"  # type: ignore[method-assign]
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert copiado == ["linea 2"]
+
+    asyncio.run(run())

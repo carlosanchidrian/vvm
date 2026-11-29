@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,7 @@ from textual.widgets import Button, DataTable, Static, Tab
 
 from vvm import (
     audit,
+    clipboard,
     host_check,
     images,
     net_host,
@@ -35,7 +39,9 @@ from vvm.session import Session
 
 from .screens import (
     CloseAllScreen,
+    ConfirmCloseVmScreen,
     DeleteProfileScreen,
+    LaunchingScreen,
     MainScreen,
     PickedProfile,
     PreCheckScreen,
@@ -43,9 +49,8 @@ from .screens import (
     ProfilePickerScreen,
     ProfilesScreen,
     ReportScreen,
-    VmMenuScreen,
 )
-from .widgets import ConsoleView, SessionRuntime, copy_selected_text
+from .widgets import ConsoleView, SessionRuntime
 
 # Ruta simbólica del pre-chequeo: P7/P9 solo miran la forma de la línea.
 _PRECHECK_SOCKET = "<socket>"
@@ -65,13 +70,8 @@ class VvmApp(App):
     ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
-        Binding("ctrl+g", "open_vm_menu", "Menú VM", priority=True, show=False),
         Binding(
-            "ctrl+c",
-            "guest_ctrl_c",
-            "Ctrl-C: copiar o al guest",
-            priority=True,
-            show=False,
+            "ctrl+g", "toggle_capture", "Consola", priority=True, show=False
         ),
         Binding(
             "ctrl+q",
@@ -154,6 +154,26 @@ class VvmApp(App):
             ProfilesScreen(loaded, selected=selected, warning=warning)
         )
 
+    # -- portapapeles -----------------------------------------------------
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """Copia de verdad y dice con qué: wl-copy/xclip antes que OSC 52.
+
+        Textual solo escribe OSC 52, que muchos terminales ignoran en silencio.
+        Todas las copias de la TUI pasan por aquí (la selección con Ctrl-C y el
+        informe con `y`), así que este es el único sitio que hay que arreglar.
+        """
+        backend = clipboard.copy(text)
+        if backend is not None:
+            self._clipboard = text
+            self.notify(f"Copiado al portapapeles ({backend})")
+            return
+        super().copy_to_clipboard(text)
+        self.notify(
+            "Enviado al portapapeles del terminal (OSC 52); "
+            "si no aparece, selecciona con Shift y copia"
+        )
+
     # -- configuración y pre-chequeo -------------------------------------
 
     def session_config(self, profile: profiles.Profile) -> vm.VmConfig:
@@ -226,6 +246,7 @@ class VvmApp(App):
             self.notify(f"No se pudo reservar la sesión: {exc}", severity="error")
             return
         runtime_config = replace(config, serial_sock=None)
+        cancel = threading.Event()
         current = self.session_factory(
             runtime_config,
             qemu=self.qemu,
@@ -235,21 +256,58 @@ class VvmApp(App):
             session_id=session_id,
             label=profile.name,
             install_signals=False,
-            should_stop=self.group.should_stop,
+            should_stop=lambda: self.group.should_stop() or cancel.is_set(),
         )
+        launch: LaunchingScreen | None = None
+        if config.image:
+            try:
+                size = images.validate_image(config.image)
+            except (OSError, ValueError):
+                size = 0
+            launch = LaunchingScreen(
+                profile.name, config.image, size, cancel.set
+            )
+            self.push_screen(launch)
+        # Copiar un ISO a RAM tarda segundos: fuera del bucle o la TUI se queda
+        # congelada sin pintar ni aceptar teclas.
+        self.run_worker(
+            self._start_runtime(current, profile, session_id, results, launch),
+            group="start",
+        )
+
+    async def _start_runtime(
+        self,
+        current: Session,
+        profile: profiles.Profile,
+        session_id: str,
+        results: Sequence[CheckResult],
+        launch: LaunchingScreen | None,
+    ) -> None:
+        progress: Callable[[int, int], None] | None = None
+        if launch is not None:
+
+            def progress(done: int, total: int) -> None:
+                try:
+                    self.call_from_thread(launch.update_progress, done, total)
+                except RuntimeError:  # pragma: no cover - app cerrándose
+                    pass
+
         try:
-            current.start()
+            await asyncio.to_thread(current.start, progress)
         except InterruptedError as exc:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(f"Arranque interrumpido: {exc}", severity="warning")
             return
         except (OSError, ValueError, RuntimeError) as exc:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(f"No se pudo arrancar: {exc}", severity="error")
             return
 
         if not current.started:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(
                 "Arranque interrumpido antes de lanzar QEMU",
                 severity="warning",
@@ -259,6 +317,7 @@ class VvmApp(App):
         serial_path = current.config.serial_sock
         if not serial_path:
             current.close()
+            await self._dismiss_launch(launch)
             self.notify(
                 "La sesión no tiene socket de consola serie", severity="error"
             )
@@ -267,6 +326,7 @@ class VvmApp(App):
             console = SerialConsole(serial_path)
         except (OSError, ValueError) as exc:
             current.finish(wipe=False)
+            await self._dismiss_launch(launch)
             self.notify(f"No se pudo abrir la consola serie: {exc}", severity="error")
             return
 
@@ -284,7 +344,12 @@ class VvmApp(App):
         )
         self.sessions[runtime.id] = runtime
         self.group.sessions.append(current)
+        await self._dismiss_launch(launch)
         self._mount_runtime(runtime)
+
+    async def _dismiss_launch(self, launch: LaunchingScreen | None) -> None:
+        if launch is not None and launch in self.screen_stack:
+            await self.pop_screen()
 
     def _mount_runtime(self, runtime: SessionRuntime) -> None:
         if self.main_screen is None:
@@ -344,12 +409,18 @@ class VvmApp(App):
             snapshot = None
         main.refresh_all(snapshot)
         for runtime in list(self.sessions.values()):
-            if (
-                runtime.report is None
-                and not runtime.finishing
-                and runtime.session.started
-                and runtime.session.poll() is not None
-            ):
+            session = runtime.session
+            code = session.poll() if session.started else None
+            if code is None:
+                continue
+            if runtime.stopped_at is None:
+                runtime.stopped_at = time.monotonic()
+            if runtime.report is None and not runtime.finishing:
+                # Murió sola: se avisa con el código antes de generar el informe.
+                self.notify(
+                    f"{runtime.label} ({runtime.id}) terminó con código {code}",
+                    severity="warning" if code else "information",
+                )
                 self._begin_finish(
                     runtime, wipe=runtime.wipe, stop=False, remove=False
                 )
@@ -458,6 +529,8 @@ class VvmApp(App):
         runtime.finishing = False
         runtime.report = report
         runtime.state = "terminada"
+        if runtime.stopped_at is None:
+            runtime.stopped_at = time.monotonic()
         self.last_report = report
         self.last_reports[runtime.id] = report
         tab = self._tab(runtime)
@@ -490,6 +563,26 @@ class VvmApp(App):
             self.main_screen = None
             if not await self._pop_to_profiles():
                 self.show_profiles()
+
+    def request_close_session(self, runtime_id: str) -> None:
+        """Cierra una pestaña; si la VM sigue viva, pide confirmación antes."""
+        runtime = self.sessions.get(runtime_id)
+        if runtime is None or runtime.removing:
+            return
+        live = (
+            runtime.report is None
+            and not runtime.finishing
+            and runtime.session.running
+        )
+        if not live:
+            self.close_session(runtime_id)
+            return
+        self.push_screen(
+            ConfirmCloseVmScreen(runtime.id, runtime.label),
+            callback=lambda confirmed: (
+                self.close_session(runtime_id) if confirmed else None
+            ),
+        )
 
     def close_session(self, runtime_id: str) -> None:
         """Cierra solo la VM indicada; la app sigue viva."""
@@ -524,50 +617,14 @@ class VvmApp(App):
         runtime.wipe = not runtime.wipe
         return runtime.wipe
 
-    def show_report(self, runtime_id: str) -> None:
+    def toggle_report(self, runtime_id: str) -> None:
         runtime = self.sessions.get(runtime_id)
         if runtime is None or runtime.report is None:
             self.notify("Esta VM todavía no tiene informe", severity="warning")
             return
         tab = self._tab(runtime)
         if tab is not None:
-            tab.show_report(runtime.report)
-
-    def send_ctrl_c(self, runtime_id: str) -> None:
-        runtime = self.sessions.get(runtime_id)
-        if runtime is None:
-            return
-        tab = self._tab(runtime)
-        if tab is not None:
-            tab.send_ctrl_c()
-        else:
-            runtime.console.send(b"\x03")
-
-    def action_guest_ctrl_c(self) -> None:
-        """Ctrl-C: copia la selección si la hay; si no, va al guest."""
-        if self.main_screen is None or self.screen is not self.main_screen:
-            return
-        message = copy_selected_text(self)
-        if message is not None:
-            self.notify(message)
-            return
-        runtime_id = self.main_screen.active_runtime_id()
-        if runtime_id is None:
-            return
-        runtime = self.sessions.get(runtime_id)
-        tab = self._tab(runtime) if runtime is not None else None
-        if tab is None:
-            return
-        try:
-            view = tab.query_one(ConsoleView)
-        except NoMatches:
-            return
-        if view.capture:
-            runtime.console.send(b"\x03")
-
-    def switch_tab(self, offset: int) -> None:
-        if self.main_screen is not None:
-            self.main_screen.switch_tab(offset)
+            tab.toggle_report()
 
     # -- cierre total -----------------------------------------------------
 
@@ -666,21 +723,26 @@ class VvmApp(App):
 
     # -- menú y perfiles --------------------------------------------------
 
-    def action_open_vm_menu(self) -> None:
-        if isinstance(self.screen, (CloseAllScreen, VmMenuScreen)):
-            return
-        if self.main_screen is None:
+    def action_toggle_capture(self) -> None:
+        """Ctrl-G entra o sale de la captura de teclado de la consola activa.
+
+        Es la única tecla que el guest no se come: mientras hay captura, todo
+        lo demás va a la consola serie. Fuera de ella, los atajos de `MainScreen`
+        (q, n, p, s, w, r) actúan sobre la VM de la pestaña activa.
+        """
+        if self.main_screen is None or self.screen is not self.main_screen:
             return
         runtime_id = self.main_screen.active_runtime_id()
         if runtime_id is None:
             return
-        runtime = self.sessions.get(runtime_id)
-        if runtime is None:
+        tab = self.main_screen.tab_for(runtime_id)
+        if tab is None:
             return
-        tab = self._tab(runtime)
-        if tab is not None:
+        view = tab.query_one(ConsoleView)
+        if view.capture:
             tab.leave_capture()
-        self.push_screen(VmMenuScreen(runtime))
+        else:
+            tab.enter_capture()
 
     def action_close_all_prompt(self) -> None:
         self.confirm_close_all()
@@ -699,11 +761,15 @@ class VvmApp(App):
         """Selector en superposición: arrancar otra VM sin perder las pestañas."""
         if self.profiles_file is None:
             return
+        running: dict[str, int] = {}
+        for runtime in self.sessions.values():
+            if runtime.session.running:
+                running[runtime.label] = running.get(runtime.label, 0) + 1
         self.push_screen(
             ProfilePickerScreen(
                 self.profiles_file,
                 selected=self.requested_profile or self.profiles_file.default,
-                running=len(self.sessions),
+                running=running,
             ),
             self._on_profile_picked,
         )
@@ -725,7 +791,10 @@ class VvmApp(App):
     # -- informes ---------------------------------------------------------
 
     def report_path(self) -> Path:
-        return audit.default_session_path().with_name("last-report.txt")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return audit.default_session_path().with_name(
+            f"last-report-{stamp}.txt"
+        )
 
     def show_last_report(self) -> None:
         path = audit.default_session_path()

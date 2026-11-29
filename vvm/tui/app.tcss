@@ -8,6 +8,12 @@ Header {
     color: $text;
 }
 
+/* La paleta de comandos está apagada: el icono del Header (⭘) solo la abre y
+   Textual lo deja deshabilitado pero visible. Es un botón muerto: fuera. */
+HeaderIcon {
+    display: none;
+}
+
 Footer {
     background: $panel;
 }
@@ -36,6 +42,15 @@ Footer {
     height: auto;
     min-height: 1;
     padding: 0 2;
+    color: $text-muted;
+}
+
+#check-detail {
+    height: auto;
+    min-height: 3;
+    border: round $primary;
+    margin: 1 1 0 1;
+    padding: 0 1;
     color: $text-muted;
 }
 
@@ -164,7 +179,20 @@ Footer {
 
 #topbar #home {
     dock: left;
-    color: #3b82f6;
+    width: 5;
+    min-width: 5;
+    background: $foreground;
+    color: $primary-darken-3;
+}
+
+#topbar #home:hover {
+    background: $primary-lighten-2;
+    color: $primary-darken-3;
+}
+
+#topbar #home:focus {
+    background: $foreground;
+    color: $primary-darken-3;
 }
 
 #topbar #close-all {
@@ -190,14 +218,6 @@ Footer {
     color: $text;
 }
 
-#empty-state {
-    height: auto;
-    min-height: 3;
-    padding: 1 2;
-    content-align: center middle;
-    color: $text-muted;
-}
-
 #session-tabs {
     height: 1fr;
 }
@@ -211,6 +231,7 @@ Footer {
     background: $panel;
     padding: 0 1;
     margin-top: 1;
+    scrollbar-size-horizontal: 0;
 }
 
 #tabstrip .tabitem {
@@ -231,10 +252,20 @@ Footer {
     color: $text-disabled;
 }
 
+#tabstrip .tabbtn.finished {
+    background: $panel;
+    color: $text-muted;
+}
+
 #tabstrip .tabbtn.active-tab {
     background: $primary-lighten-1;
     color: $text;
     text-style: bold;
+}
+
+#tabstrip .tabclose.finished {
+    background: $panel;
+    color: $text-muted;
 }
 
 #tabstrip .tabclose.active-tab {
@@ -321,6 +352,35 @@ ConsoleView.capturing {
     margin: 4 8;
 }
 
+ConfirmCloseVmScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+#close-vm-box {
+    width: 72;
+    height: auto;
+    border: round $error;
+    background: $surface;
+    padding: 2 3;
+}
+
+#close-vm-title {
+    text-style: bold;
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-vm-text {
+    height: auto;
+    padding-bottom: 1;
+}
+
+#close-vm-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
 #close-all-title {
     text-style: bold;
     height: auto;
@@ -340,6 +400,37 @@ ConsoleView.capturing {
 ProfilePickerScreen {
     align: center middle;
     background: $background 35%;
+}
+
+LaunchingScreen {
+    align: center middle;
+    background: $background 35%;
+}
+
+#launch-box {
+    width: 72;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+#launch-title {
+    height: 1;
+    text-style: bold;
+}
+
+#launch-status {
+    height: auto;
+    min-height: 1;
+    padding-top: 1;
+    color: $text;
+}
+
+#launch-hint {
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
 }
 
 #picker-box {
