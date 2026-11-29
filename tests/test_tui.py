@@ -2105,6 +2105,39 @@ def test_cada_pestana_tiene_su_x_y_cierra_solo_esa_vm(
     finally:
         _kill_marked_children(marker)
 
+def test_la_barra_no_tiene_estado_vacio_ni_pistas_falsas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = _app(tmp_path, qemu=str(qemu))
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                home = app.main_screen.query_one("#home", Button)
+                assert "Elegir perfil para arrancar otra VM" in str(
+                    home.tooltip
+                )
+                # el estado «sin VMs» era inalcanzable: ya no existe
+                assert not app.main_screen.query("#empty-state")
+                # el informe guardado no pisa al anterior
+                nombre = app.report_path().name
+                assert nombre.startswith("last-report-") and nombre.endswith(
+                    ".txt"
+                )
+                assert nombre != "last-report.txt"
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_sin_paleta_de_comandos():
     """La paleta de Textual solo ofrece tema/salir/teclas/captura: no va en VVM."""
     assert VvmApp.ENABLE_COMMAND_PALETTE is False

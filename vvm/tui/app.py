@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -790,7 +791,10 @@ class VvmApp(App):
     # -- informes ---------------------------------------------------------
 
     def report_path(self) -> Path:
-        return audit.default_session_path().with_name("last-report.txt")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return audit.default_session_path().with_name(
+            f"last-report-{stamp}.txt"
+        )
 
     def show_last_report(self) -> None:
         path = audit.default_session_path()

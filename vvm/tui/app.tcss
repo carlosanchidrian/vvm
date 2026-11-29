@@ -218,14 +218,6 @@ Footer {
     color: $text;
 }
 
-#empty-state {
-    height: auto;
-    min-height: 3;
-    padding: 1 2;
-    content-align: center middle;
-    color: $text-muted;
-}
-
 #session-tabs {
     height: 1fr;
 }

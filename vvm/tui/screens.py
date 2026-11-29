@@ -99,7 +99,7 @@ class ProfilesScreen(Screen):
         ("e", "edit", "Editar"),
         ("d", "delete", "Eliminar"),
         ("a", "last_report", "Último informe"),
-        ("escape", "quit", "Volver/Salir"),
+        ("escape", "quit", "Salir"),
         Binding("q", "quit", "Salir", show=False),
     ]
 
@@ -816,7 +816,7 @@ class MainScreen(Screen):
             yield Button(
                 "⌂",
                 id="home",
-                tooltip="Menú de VMs (perfiles)",
+                tooltip="Elegir perfil para arrancar otra VM (n)",
             )
             yield Static("VVM · 0 VMs", id="topbar-title")
             yield Button(
@@ -825,13 +825,9 @@ class MainScreen(Screen):
                 variant="error",
                 tooltip="Cerrar todas las VM y hacer wipe (Ctrl-Q)",
             )
-        yield Static("sin VMs · n abre perfiles", id="empty-state")
         yield HorizontalScroll(id="tabstrip")
         yield TabbedContent(id="session-tabs")
         yield Footer()
-
-    def on_mount(self) -> None:
-        self._update_empty()
 
     @property
     def is_ready(self) -> bool:
@@ -864,7 +860,6 @@ class MainScreen(Screen):
         await self._add_tab_buttons(runtime, tab)
         self._focus_tab(runtime.id)
         self.call_after_refresh(self._focus_tab, runtime.id)
-        self._update_empty()
 
     async def remove_session(self, runtime_id: str) -> None:
         pane_id = self._pane_id(runtime_id)
@@ -879,7 +874,6 @@ class MainScreen(Screen):
         if self.pane_order:
             active = self.active_runtime_id() or self.pane_order[0]
             self._focus_tab(active)
-        self._update_empty()
 
     def tab_for(self, runtime_id: str) -> SessionTab | None:
         return self.tabs_by_id.get(runtime_id)
@@ -1011,16 +1005,6 @@ class MainScreen(Screen):
             )
         except NoMatches:
             return
-
-    def _update_empty(self) -> None:
-        empty = len(self.pane_order) == 0
-        try:
-            self.query_one("#empty-state", Static).display = empty
-            self.query_one("#session-tabs", TabbedContent).display = not empty
-            self.query_one("#tabstrip", HorizontalScroll).display = not empty
-        except NoMatches:
-            return
-        self._update_title()
 
     # -- acciones ---------------------------------------------------------
 
