@@ -1175,7 +1175,7 @@ class CloseAllScreen(ModalScreen[bool]):
             )
             yield Static(
                 "Se pondrá a cero el disco de cada una. "
-                "Enter confirma; Esc cancela.",
+                "Tab al botón rojo y Enter para confirmar; Esc cancela.",
                 id="close-all-text",
             )
             with Horizontal(id="close-all-buttons"):
