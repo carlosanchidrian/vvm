@@ -433,7 +433,7 @@ class SessionTab(Vertical):
         except NoMatches:
             return
         if self.runtime.report is not None:
-            self._apply_view()
+            self._apply_view(focus=False)
 
     def _other_sessions(self) -> int:
         app = self.app
@@ -500,8 +500,13 @@ class SessionTab(Vertical):
         self._apply_view()
         return self._showing_report
 
-    def _apply_view(self) -> None:
-        """Pinta consola o informe (y su pista) según `_showing_report`."""
+    def _apply_view(self, *, focus: bool = True) -> None:
+        """Pinta consola o informe (y su pista) según `_showing_report`.
+
+        `focus=False` repinta sin mover el foco: lo usa el refresco periódico de
+        métricas, que si no devuelve el foco al informe de una VM terminada cada
+        segundo y la pestaña activa vuelve a la suya sola.
+        """
         if self.runtime.report is None:
             return
         scroll = self._report_scroll
@@ -520,11 +525,13 @@ class SessionTab(Vertical):
         hint.display = True
         if showing:
             hint.update("informe · r: consola · q cierra la pestaña")
-            scroll.focus()
+            if focus:
+                scroll.focus()
         else:
             hint.update("consola · r: informe · q cierra la pestaña")
             console.refresh_view()
-            console.focus()
+            if focus:
+                console.focus()
 
     def toggle_wipe(self) -> bool:
         self.runtime.wipe = not self.runtime.wipe

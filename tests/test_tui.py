@@ -466,6 +466,53 @@ def test_s_para_el_fake_y_deja_el_informe_en_la_pestana(
         _kill_marked_children(marker)
 
 
+def test_el_informe_de_una_vm_terminada_no_roba_el_foco_cada_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    """Regresión: con una VM terminada, el refresco de métricas repinta pero no
+    devuelve el foco ni la pestaña activa a su informe."""
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=_two_profiles_file(tmp_path),
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                await _start_second(pilot)
+                await _wait_sessions(pilot, app, 2)
+                first_id, second_id = app.main_screen.pane_order
+
+                app.main_screen.activate_runtime(first_id)
+                await pilot.pause()
+                await pilot.press("s")
+                await _wait_finished(pilot, app, first_id)
+                await pilot.pause()
+
+                app.main_screen.activate_runtime(second_id)
+                await pilot.pause()
+                assert app.main_screen.active_runtime_id() == second_id
+
+                for _ in range(3):
+                    app._refresh_sessions()
+                    await pilot.pause(0.3)
+                    assert app.main_screen.active_runtime_id() == second_id
+
+                first_tab = app.main_screen.tab_for(first_id)
+                informe = first_tab.query_one(".session-report", VerticalScroll)
+                assert app.focused is not informe
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_dos_vms_pestanas_y_cierre_granular(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):
