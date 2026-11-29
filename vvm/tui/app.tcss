@@ -239,6 +239,7 @@ Footer {
     background: $panel;
     padding: 0 1;
     margin-top: 1;
+    scrollbar-size-horizontal: 0;
 }
 
 #tabstrip .tabitem {
@@ -259,10 +260,20 @@ Footer {
     color: $text-disabled;
 }
 
+#tabstrip .tabbtn.finished {
+    background: $panel;
+    color: $text-muted;
+}
+
 #tabstrip .tabbtn.active-tab {
     background: $primary-lighten-1;
     color: $text;
     text-style: bold;
+}
+
+#tabstrip .tabclose.finished {
+    background: $panel;
+    color: $text-muted;
 }
 
 #tabstrip .tabclose.active-tab {

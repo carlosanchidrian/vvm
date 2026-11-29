@@ -814,6 +814,59 @@ def test_una_vm_que_muere_sola_avisa_con_el_codigo(
         _kill_marked_children(marker)
 
 
+def test_las_pestanas_se_distinguen_y_la_terminada_se_atenua(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
+):
+    marker = tmp_path / "qemu.pid"
+    qemu = _looping_qemu(tmp_path, marker)
+    app = VvmApp(
+        profiles_path=_two_profiles_file(tmp_path),
+        qemu=str(qemu),
+        refresh_interval=0.2,
+    )
+    try:
+
+        async def run() -> None:
+            async with _running_app(app, (110, 40)) as pilot:
+                await pilot.pause()
+                await _start_first(pilot)
+                await _wait_sessions(pilot, app, 1)
+                # Otra VM del MISMO perfil (el selector abre en el default).
+                await pilot.press("n")
+                await pilot.pause()
+                assert isinstance(app.screen, ProfilePickerScreen)
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, PreCheckScreen)
+                await pilot.press("enter")
+                await _wait_sessions(pilot, app, 2)
+
+                labels = [
+                    str(
+                        app.main_screen.query_one(f"#tabbtn-{rid}", Button).label
+                    )
+                    for rid in app.main_screen.pane_order
+                ]
+                assert len(set(labels)) == 2
+                assert all(label.startswith("uno · ") for label in labels), labels
+
+                active = app.main_screen.active_runtime_id()
+                await pilot.press("s")
+                await _wait_finished(pilot, app, active)
+                button = app.main_screen.query_one(
+                    f"#tabbtn-{active}", Button
+                )
+                assert button.has_class("finished")
+
+                await _close_active_and_wait(pilot, app)
+                await _close_active_and_wait(pilot, app)
+                await _quit_profiles(pilot, app)
+
+        asyncio.run(run())
+    finally:
+        _kill_marked_children(marker)
+
+
 def test_ctrl_g_alterna_la_captura_y_las_teclas_actuan_sobre_la_vm_activa(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ok
 ):

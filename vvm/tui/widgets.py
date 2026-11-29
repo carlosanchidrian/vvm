@@ -178,6 +178,12 @@ class SessionRuntime:
     pending_remove: bool = False
     stopped_at: float | None = None
 
+    @property
+    def display_label(self) -> str:
+        """Etiqueta corta y única para la pestaña: perfil y cola del id."""
+        tail = self.id.rsplit("-", 1)[-1]
+        return f"{self.label} · {tail}" if tail != self.id else self.label
+
 
 class ConsoleView(Static):
     """Pantalla VT100 de una sesión y captura de teclado hacia el guest."""

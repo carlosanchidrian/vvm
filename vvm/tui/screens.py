@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
@@ -768,7 +768,7 @@ class MainScreen(Screen):
                 tooltip="Cerrar todas las VM y hacer wipe (Ctrl-Q)",
             )
         yield Static("sin VMs · n abre perfiles", id="empty-state")
-        yield Horizontal(id="tabstrip")
+        yield HorizontalScroll(id="tabstrip")
         yield TabbedContent(id="session-tabs")
         yield Footer()
 
@@ -780,7 +780,7 @@ class MainScreen(Screen):
         """True cuando la barra superior y las pestañas ya están compuestas."""
         try:
             self.query_one("#topbar-title", Static)
-            self.query_one("#tabstrip", Horizontal)
+            self.query_one("#tabstrip", HorizontalScroll)
             self.query_one(TabbedContent)
         except NoMatches:
             return False
@@ -794,7 +794,7 @@ class MainScreen(Screen):
     async def add_session(self, runtime: SessionRuntime) -> None:
         tabs = self.query_one(TabbedContent)
         pane = TabPane(
-            f"● {runtime.label}",
+            runtime.display_label,
             SessionTab(runtime),
             id=self._pane_id(runtime.id),
         )
@@ -837,7 +837,7 @@ class MainScreen(Screen):
         strip: Horizontal | None = None
         for _ in range(100):
             try:
-                strip = self.query_one("#tabstrip", Horizontal)
+                strip = self.query_one("#tabstrip", HorizontalScroll)
                 break
             except NoMatches:
                 if not self.is_mounted:
@@ -847,10 +847,10 @@ class MainScreen(Screen):
             return
         item = Horizontal(
             Button(
-                runtime.label,
+                runtime.display_label,
                 id=f"tabbtn-{runtime.id}",
                 classes="tabbtn",
-                tooltip=f"{runtime.label} · {runtime.state}",
+                tooltip=f"{runtime.id} · {runtime.state}",
             ),
             Button(
                 "✕",
@@ -925,13 +925,15 @@ class MainScreen(Screen):
             content_tab = self.query_one(TabbedContent).get_tab(
                 self._pane_id(runtime_id)
             )
-            content_tab.label = tab.runtime.label
+            content_tab.label = tab.runtime.display_label
         except (ValueError, NoMatches):
             pass
         try:
             button = self.query_one(f"#tabbtn-{runtime_id}", Button)
-            button.label = tab.runtime.label
-            button.tooltip = f"{tab.runtime.label} · {tab.runtime.state}"
+            button.label = tab.runtime.display_label
+            button.tooltip = f"{tab.runtime.id} · {tab.runtime.state}"
+            finished = tab.runtime.state != "viva"
+            button.set_class(finished, "finished")
         except NoMatches:
             pass
         self._mark_active_tab()
@@ -957,7 +959,7 @@ class MainScreen(Screen):
         try:
             self.query_one("#empty-state", Static).display = empty
             self.query_one("#session-tabs", TabbedContent).display = not empty
-            self.query_one("#tabstrip", Horizontal).display = not empty
+            self.query_one("#tabstrip", HorizontalScroll).display = not empty
         except NoMatches:
             return
         self._update_title()
